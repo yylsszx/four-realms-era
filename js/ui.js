@@ -1,0 +1,566 @@
+// ═══════════════════════════════════════════════════════════
+// ui.js — 情报面板 / 事件日志 / 世界总览 / 通知 / 结局
+// ═══════════════════════════════════════════════════════════
+import { CONFIG, state, U, Bus, addEvent } from './core.js';
+import { TERRAIN, RES, RES_INFO, cellX, cellY, worldStats } from './world.js';
+import { civStrength, figuresOf, isAtWar, raceTraits, collectMods } from './civs.js';
+import { relOf, relLabel, treatiesOf, warsOf } from './diplomacy.js';
+import { hoverInfo } from './render.js';
+import { centerOnCell } from './camera.js';
+
+let $ = (id) => document.getElementById(id);
+const raceNames = CONFIG.raceNames, ideoNames = CONFIG.ideologyNames;
+
+// ─────────────────────────── 初始化 ───────────────────────────
+export function initUI() {
+  // 选项卡
+  $('tabContainer').addEventListener('click', (e) => {
+    const tab = e.target.closest('.tab');
+    if (!tab) return;
+    state.activeTab = tab.dataset.tab;
+    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === tab));
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+    const content = document.getElementById(state.activeTab + 'Tab');
+    if (content) content.classList.add('active');
+    refreshCivPanel(true);
+  });
+
+  // 关闭情报
+  $('closeInfoBtn').addEventListener('click', () => {
+    state.selectedCivId = null;
+    Bus.emit('selectCiv', null);
+    syncSelectionUI();
+  });
+
+  // UI 收纳
+  $('toggleUI').addEventListener('click', () => {
+    $('uiPanel').classList.toggle('hidden');
+  });
+
+  Bus.on('selectCiv', (id) => { syncSelectionUI(); });
+
+  // 事件日志
+  Bus.on('event', (ev) => appendEventEntry(ev));
+  Bus.on('toast', () => flushToasts());
+
+  // 悬浮提示
+  Bus.on('hover', (pos) => {
+    const tip = $('tooltip');
+    if (!pos) { tip.style.display = 'none'; return; }
+    const info = hoverInfo();
+    if (!info) { tip.style.display = 'none'; return; }
+    let html = '';
+    if (info.civ) {
+      const civ = state.civsMap.get(info.civ.id);
+      html += `<b style="color:${civ.color}">${U.esc(civ.name)}</b><br>`;
+      html += `<span class="muted">${raceNames[civ.race]} · ${ideoNames[civ.ideology]} · ${CONFIG.stages[civ.stage].name}</span><br>`;
+      html += `疆域 ${civ.territory.length} 格 · 人口 ${U.fmtPop(civ.population)}<br>`;
+    }
+    html += `<span class="muted">${info.terrain}${info.resource ? ' · ' + info.resource : ''}${info.civ ? ' · 忠诚 ' + Math.round(info.loyalty * 100) + '%' : ''}</span>`;
+    tip.innerHTML = html;
+    tip.style.display = 'block';
+    const x = Math.min(window.innerWidth - 260, pos.x + 14), y = Math.min(window.innerHeight - 90, pos.y + 14);
+    tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  });
+
+  // 结局
+  Bus.on('victory', (v) => {
+    $('victoryIcon').textContent = v.type === 'extinct' ? '☠' : '✦';
+    $('victoryTitle').textContent = v.title;
+    $('victoryDesc').textContent = v.desc + `　（纪元 ${v.turn}）`;
+    $('victoryOverlay').classList.remove('hidden');
+  });
+  $('victoryContinueBtn').addEventListener('click', () => $('victoryOverlay').classList.add('hidden'));
+
+  // 排行点击 / 种族政策按钮（事件委托）
+  $('worldOverview').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-civ]');
+    if (row) { state.selectedCivId = +row.dataset.civ; Bus.emit('selectCiv', state.selectedCivId); }
+  });
+  $('infoPanel').addEventListener('click', (e) => {
+    const link = e.target.closest('[data-goto]');
+    if (link) { state.selectedCivId = +link.dataset.goto; Bus.emit('selectCiv', state.selectedCivId); return; }
+    const loc = e.target.closest('[data-locate]');
+    if (loc && loc.dataset.locate) { const c = state.civsMap.get(+loc.dataset.locate); if (c) centerOnCell(c.capital.idx, 2.5); return; }
+    const pol = e.target.closest('[data-policy]');
+    if (pol) {
+      const [civId, race, value] = pol.dataset.policy.split('|');
+      const civ = state.civsMap.get(+civId);
+      if (civ) {
+        civ.racePolicy[race] = value;
+        const labels = { coexist: '和平共处', isolate: '隔离排斥', assimilate: '同化归流', exterminate: '种族灭绝' };
+        addEvent(`${civ.name} 对${raceNames[race]}转向【${labels[value]}】`, '#c8a2c8', 'civ');
+        refreshCivPanel(true);
+      }
+      return;
+    }
+    const assim = e.target.closest('[data-assim]');
+    if (assim) {
+      const civ = state.civsMap.get(+assim.dataset.assim);
+      if (civ) {
+        civ.forcedAssimilation = !civ.forcedAssimilation;
+        addEvent(`${civ.name} ${civ.forcedAssimilation ? '开启' : '关闭'}强制同化`, '#c8a2c8', 'civ');
+        refreshCivPanel(true);
+      }
+    }
+  });
+
+  syncSelectionUI();
+}
+
+export function syncSelectionUI() {
+  const civ = state.selectedCivId != null ? state.civsMap.get(state.selectedCivId) : null;
+  $('infoPanel').classList.toggle('hidden', !civ);
+  $('worldOverview').classList.toggle('hidden', !!civ);
+  if (civ) refreshCivPanel(true);
+  else renderWorldOverview();
+}
+
+function appendEventEntry(ev) {
+  const box = $('eventEntries');
+  const div = document.createElement('div');
+  div.className = 'event-entry';
+  div.style.borderLeftColor = ev.color;
+  div.innerHTML = `<span class="muted">${ev.turn}</span> ${U.esc(ev.text)}`;
+  box.prepend(div);
+  while (box.children.length > CONFIG.performance.maxEvents) box.lastChild.remove();
+  $('eventCount').textContent = ` · ${state.events.length}`;
+}
+
+function flushToasts() {
+  const container = $('toastContainer');
+  for (const t of state.toastQueue) {
+    const div = document.createElement('div');
+    div.className = 'toast';
+    div.style.borderLeftColor = t.color;
+    div.textContent = t.text;
+    container.appendChild(div);
+    setTimeout(() => div.remove(), 4200);
+  }
+  state.toastQueue.length = 0;
+  while (container.children.length > 4) container.firstChild.remove();
+}
+
+// ─────────────────────────── 小部件 ───────────────────────────
+const kv = (k, v, cls = '') => `<div class="kv"><span class="k">${k}</span><span class="v ${cls}">${v}</span></div>`;
+const bar = (v, cls = '') => `<div class="progress-bar"><div class="progress-fill ${cls}" style="width:${U.clamp(v * 100, 0, 100)}%"></div></div>`;
+const civLink = (id, name, color) => `<span class="civ-link" data-goto="${id}" style="color:${color}">${U.esc(name)}</span>`;
+const locBtn = (id) => `<button class="mini-btn" data-locate="${id}">定位</button>`;
+
+function resourceRow(icon, name, value, rate) {
+  return `<div class="resource-bar"><span class="resource-icon ${icon}"></span><span style="width:52px">${name}</span>` +
+    `<span style="flex:1">${U.fmt(value, 0)}</span><span class="muted small">+${rate.toFixed(1)}/回</span></div>`;
+}
+
+// ─────────────────────────── 世界总览 ───────────────────────────
+export function renderWorldOverview() {
+  const ws = worldStats();
+  const totalPop = state.civs.reduce((a, c) => a + c.population, 0);
+  const ranked = [...state.civs].sort((a, b) => civStrength(b) - civStrength(a)).slice(0, 6);
+  const waveName = state.wave.index >= 0 ? CONFIG.techWaveConfig.waveNames[state.wave.index] : '前夜';
+  const issue = state.issue ? state.issue.type : '—';
+  $('worldOverview').innerHTML = `
+    <div class="ov-grid">
+      ${kv('文明数', state.civs.length)}
+      ${kv('总人口', U.fmtPop(totalPop))}
+      ${kv('疆域占比', U.pct(ws.ownedShare))}
+      ${kv('技术浪潮', waveName)}
+      ${kv('经济周期', CONFIG.cycleNames[state.cycle.phase])}
+      ${kv('全球议题', issue)}
+    </div>
+    <div class="ov-rank">
+      <div class="ov-rank-title">四界国势榜</div>
+      ${ranked.map((c, i) => `
+        <div class="rank-row" data-civ="${c.id}">
+          <span class="rank-dot" style="background:${c.color}"></span>
+          <span class="rank-name">${i + 1}. ${U.esc(c.name)}</span>
+          <span class="muted small">${raceNames[c.race]}·${CONFIG.stages[c.stage].name}</span>
+          <span class="rank-val">${Math.round(civStrength(c))}</span>
+        </div>`).join('') || '<div class="empty-hint">四界尚无文明</div>'}
+    </div>`;
+}
+
+// ─────────────────────────── 情报面板 ───────────────────────────
+const TAB_RENDER = {
+  overview: renderOverview,
+  diplomacy: renderDiplomacy,
+  development: renderDevelopment,
+  government: renderGovernment,
+  military: renderMilitary,
+  economy: renderEconomy,
+  colonies: renderColonies,
+  treaties: renderTreaties,
+  figures: renderFigures,
+  genocide: renderGenocide,
+  pressure: renderPressure,
+  causality: renderCausality,
+  memetics: renderMemetics,
+  techwave: renderTechwave,
+  globalissues: renderIssues,
+  chronicle: renderChronicle,
+};
+
+export function refreshCivPanel(force = false) {
+  const civ = state.selectedCivId != null ? state.civsMap.get(state.selectedCivId) : null;
+  if (!civ || civ.isDeleted) {
+    if (state.selectedCivId != null) { state.selectedCivId = null; syncSelectionUI(); }
+    return;
+  }
+  $('civName').innerHTML = `<span style="color:${civ.color};text-shadow:0 0 10px ${U.rgba(civ.color, 0.5)}">${U.esc(civ.name)}</span>
+    <span class="muted small">${raceNames[civ.race]} · ${ideoNames[civ.ideology]} · 建国${state.gameTime - civ.born}回</span>`;
+  const fn = TAB_RENDER[state.activeTab] || renderOverview;
+  const box = document.querySelector(`#${state.activeTab}Tab > div`);
+  if (box) box.innerHTML = fn(civ);
+}
+
+// ── 概览 ──
+function renderOverview(civ) {
+  const mods = civ._mods || {};
+  const stage = CONFIG.stages[civ.stage];
+  const next = CONFIG.stages[civ.stage + 1];
+  const stageP = next ? (civ.tech - stage.tech) / (next.tech - stage.tech) : 1;
+  const wars = warsOf(civ.id);
+  const figs = figuresOf(civ.id);
+  const memes = state.memes.filter(m => m.hosts.has(civ.id));
+  const avgLoy = Math.round((civ._avgLoyalty || 0) * 100);
+  return `
+    <div style="text-align:center;margin-bottom:6px"><span class="stage-indicator stage-${['gather','agri','industry','info','eco','stellar'][civ.stage]}">${stage.icon} ${stage.name}</span></div>
+    ${next ? kv('时代演进', `${stageP >= 0 ? Math.round(stageP * 100) : 0}%`, '') + bar(Math.max(0, stageP)) : kv('时代演进', '已至巅峰', 'good')}
+    ${kv('人口', U.fmtPop(civ.population) + ` / ${U.fmtPop(civ.popCap)}`)}
+    ${kv('疆域', civ.territory.length + ' 格')}
+    ${kv('平均忠诚', avgLoy + '%', avgLoy > 50 ? 'good' : 'bad')}
+    ${kv('首都', `(${civ.capital.x}, ${civ.capital.y})`, '')}
+    <div style="margin-top:8px" class="small muted">— 资源 —</div>
+    ${resourceRow('food', '粮秣', civ.resources.food, civ.prodCache.food)}
+    ${resourceRow('materials', '物料', civ.resources.materials, civ.prodCache.materials)}
+    ${resourceRow('energy', '能源', civ.resources.energy, civ.prodCache.energy)}
+    ${resourceRow('technology', '知识', civ.resources.techRes, civ.prodCache.techRes)}
+    <div style="margin-top:8px" class="small muted">— 国势 —</div>
+    ${kv('稳定度', Math.round(civ.economy.stability * 100) + '%', civ.economy.stability > 0.5 ? 'good' : 'bad')}${bar(civ.economy.stability)}
+    ${kv('凝聚力', Math.round(civ.cohesion * 100) + '%')}${bar(civ.cohesion, 'gold')}
+    ${kv('民心', Math.round(civ.economy.happiness * 100) + '%')}${bar(civ.economy.happiness)}
+    ${kv('文化', Math.round(civ.culture * 100) + '%')}${bar(Math.min(1, civ.culture))}
+    ${kv('交战状态', wars.length ? `与 ${wars.map(w => U.esc(state.civsMap.get(w.enemy)?.name || '?')).join('、')} 交战中` : '和平', wars.length ? 'bad' : 'good')}
+    ${civ.overlord ? kv('宗主', civLink(civ.overlord, state.civsMap.get(civ.overlord)?.name || '?', '#aa80ff')) : ''}
+    ${figs.length ? kv('在世伟人', figs.map(f => `<span style="color:${f.color}">${f.typeName}·${U.esc(f.name)}</span>`).join('、')) : ''}
+    ${memes.length ? kv('流行思潮', memes.map(m => `<span style="color:${m.color}">${U.esc(m.name)}</span>`).join('、')) : ''}
+    ${civ.goldenAge > 0 ? kv('黄金时代', `${civ.goldenAge} 回`, 'good') : ''}
+    ${kv('战功', `胜 ${civ.stats.battlesWon} / 负 ${civ.stats.battlesLost}`)}`;
+}
+
+// ── 外交 ──
+function renderDiplomacy(civ) {
+  const rels = [];
+  for (const o of state.civs) {
+    if (o.id === civ.id || o.isDeleted) continue;
+    const r = relOf(civ.id, o.id);
+    if (!r.contact && Math.abs(r.score) < 10 && !r.war) continue; // 未接触的略过
+    const lab = relLabel(r);
+    const score = Math.round(r.score);
+    rels.push(`
+      <div class="diplomacy-item ${lab.cls}">
+        <div style="display:flex;justify-content:space-between">
+          ${civLink(o.id, o.name, o.color)}
+          <span class="badge" style="color:${lab.cls === 'war' ? '#e05252' : lab.cls === 'alliance' ? '#52b788' : '#c8a2c8'};border-color:currentColor">${lab.text}</span>
+        </div>
+        ${bar((score + 100) / 200)}
+        <div class="small muted">邦交 ${score} · ${raceNames[o.race]} · 国势 ${Math.round(civStrength(o))}</div>
+      </div>`);
+  }
+  const vassals = state.civs.filter(c => c.overlord === civ.id);
+  return (civ.overlord ? `<div class="diplomacy-item vassal">附庸于 ${civLink(civ.overlord, state.civsMap.get(civ.overlord)?.name || '?', '#aa80ff')}</div>` : '') +
+    (vassals.length ? `<div class="diplomacy-item vassal">附庸：${vassals.map(v => civLink(v.id, v.name, v.color)).join('、')}</div>` : '') +
+    (rels.join('') || '<div class="empty-hint">尚未与任何文明接触</div>');
+}
+
+// ── 发展 ──
+function renderDevelopment(civ) {
+  const next = CONFIG.stages[civ.stage + 1];
+  const t = raceTraits(civ.race);
+  const ideo = CONFIG.ideologyEffects[civ.ideology];
+  return `
+    ${kv('科技水平', civ.tech.toFixed(1) + (next ? `（下一时代需 ${next.tech}）` : ''))}
+    ${kv('智慧', Math.round(civ.wisdom))}
+    ${kv('改革次数', civ.reforms + ' 次')}
+    ${kv('粮食产出', '+' + civ.prodCache.food.toFixed(2))}
+    ${kv('物料产出', '+' + civ.prodCache.materials.toFixed(2))}
+    ${kv('能源产出', '+' + civ.prodCache.energy.toFixed(2))}
+    ${kv('知识产出', '+' + civ.prodCache.techRes.toFixed(2))}
+    ${kv('人口承载上限', U.fmtPop(civ.popCap))}
+    <div style="margin-top:8px" class="small muted">— 种族天赋 —</div>
+    <div class="small">稳定×${t.stability.toFixed(1)} 增长×${t.growthRate.toFixed(1)} 军事×${t.military.toFixed(1)} 外交×${t.diplomacy.toFixed(1)} 适应×${t.adaptability.toFixed(1)}</div>
+    <div style="margin-top:6px" class="small muted">— 政体特性 —</div>
+    <div class="small"><span style="color:#52b788">＋${ideo.positiveTrait}</span> · <span style="color:#e05252">－${ideo.negativeTrait}</span></div>`;
+}
+
+// ── 中央政府 ──
+function renderGovernment(civ) {
+  const L = civ.leader;
+  const qual = L.quality > 0.75 ? ['雄才大略', 'good'] : L.quality > 0.5 ? ['中人之姿', ''] : L.quality > 0.3 ? ['才具平庸', ''] : ['昏聩误国', 'bad'];
+  const P = civ.policies;
+  return `
+    ${kv('元首', U.esc(L.name), '')}
+    ${kv('在位', Math.round((state.gameTime - L.since)) + ' 回 · ' + L.age + ' 岁')}
+    ${kv('才干', qual[0], qual[1])}${bar(L.quality)}
+    <div style="margin-top:8px" class="small muted">— 国策 —</div>
+    ${kv('税率', Math.round(P.tax * 100) + '%', P.tax > 0.4 ? 'bad' : '')}${bar(P.tax / 0.6, 'gold')}
+    ${kv('科研投入', Math.round(P.research * 100) + '%')}${bar(P.research)}
+    ${kv('军费投入', Math.round(P.military * 100) + '%')}${bar(P.military)}
+    <div style="margin-top:8px" class="small muted">— 制度 —</div>
+    ${kv('政体', ideoNames[civ.ideology])}
+    ${kv('改革', civ.reforms + ' 次')}
+    ${kv('黄金时代', civ.goldenAge > 0 ? `${civ.goldenAge} 回` : '—', civ.goldenAge > 0 ? 'good' : '')}
+    <div class="small muted" style="margin-top:6px">${ideoNames[civ.ideology]}将影响领袖更替方式与国势。</div>`;
+}
+
+// ── 军事 ──
+function renderMilitary(civ) {
+  const wars = warsOf(civ.id);
+  const M = civ.military;
+  const fatigueCls = M.fatigue > CONFIG.warFatigue.thresholdCritical ? 'bad' : M.fatigue > CONFIG.warFatigue.thresholdHigh ? '' : 'good';
+  return `
+    ${kv('军力', Math.round(M.power))}
+    ${kv('士气', Math.round(M.morale * 100) + '%')}${bar(M.morale)}
+    ${kv('战争疲劳', Math.round(M.fatigue) + ' / 100', fatigueCls)}${bar(M.fatigue / 100, 'red')}
+    ${kv('占领损耗', Math.round((1 - (civ._occPenalty ?? 1)) * 100) + '% 产出折损', (civ._occPenalty ?? 1) < 0.85 ? 'bad' : '')}
+    <div style="margin-top:8px" class="small muted">— 进行中的战争 —</div>
+    ${wars.map(w => {
+      const e = state.civsMap.get(w.enemy);
+      if (!e) return '';
+      const my = w.rel.a === civ.id ? w.rel.warScoreA : w.rel.warScoreB;
+      const their = w.rel.a === civ.id ? w.rel.warScoreB : w.rel.warScoreA;
+      return `<div class="faction-item war">
+        <div style="display:flex;justify-content:space-between">${civLink(e.id, e.name, e.color)}${locBtn(e.id)}</div>
+        <div class="small">战果 ${my} : ${their} · 敌军军力 ${Math.round(e.military.power)} · 敌方疲劳 ${Math.round(e.military.fatigue)}</div>
+      </div>`;
+    }).join('') || '<div class="empty-hint">四海升平，无有战事</div>'}
+    <div style="margin-top:8px" class="small muted">— 战绩 —</div>
+    ${kv('胜/负', civ.stats.battlesWon + ' / ' + civ.stats.battlesLost)}
+    ${kv('拓土/失土', civ.stats.cellsTaken + ' / ' + civ.stats.cellsLost)}`;
+}
+
+// ── 经济 ──
+function renderEconomy(civ) {
+  const cyc = CONFIG.cycleNames[state.cycle.phase];
+  const routes = (state.tradeRoutes || []).filter(r => r.a === civ.id || r.b === civ.id);
+  const bubble = state.cycle.bubble;
+  return `
+    ${kv('经济周期', cyc, state.cycle.phase === 'prosperity' ? 'good' : state.cycle.phase === 'depression' ? 'bad' : '')}
+    ${bubble > 1.0 ? kv('泡沫程度', (bubble).toFixed(2), 'bad') + bar(Math.min(1, bubble / 1.5), 'red') : ''}
+    ${kv('贸易路线', routes.length + ' 条')}
+    ${routes.length ? `<div class="small muted">${routes.map(r => { const o = state.civsMap.get(r.a === civ.id ? r.b : r.a); return o ? civLink(o.id, o.name, o.color) : ''; }).join(' · ')}</div>` : ''}
+    <div style="margin-top:8px" class="small muted">— 每回合成流 —</div>
+    ${resourceRow('food', '粮秣', civ.resources.food, civ.prodCache.food)}
+    ${resourceRow('materials', '物料', civ.resources.materials, civ.prodCache.materials)}
+    ${resourceRow('energy', '能源', civ.resources.energy, civ.prodCache.energy)}
+    ${kv('仓储上限', Math.round(300 + civ.tech * 2.2 + civ.reforms * 40))}
+    ${kv('殖民地进贡', civ.colonies.length ? '+' + (0.09 * civ.colonies.filter(c => c.health > 0.4).length).toFixed(1) : '—')}`;
+}
+
+// ── 殖民地 ──
+function renderColonies(civ) {
+  if (!civ.colonies.length) return `<div class="empty-hint">尚无殖民地${civ.colonyCooldown > 0 ? `（远征筹备中 ${civ.colonyCooldown} 回）` : ''}</div>`;
+  return civ.colonies.map(col => {
+    const cls = col.health > 0.6 ? 'colony-healthy' : col.health > 0.35 ? 'colony-warning' : 'colony-danger';
+    return `<div class="colony-item ${cls}">
+      <div style="display:flex;justify-content:space-between"><b>${U.esc(col.name)}</b><span class="small muted">${state.gameTime - col.founded} 回</span></div>
+      ${kv('健康度', Math.round(col.health * 100) + '%')}${bar(col.health, col.health > 0.6 ? 'green' : 'red')}
+      ${kv('补给线', Math.round(col.supply * 100) + '%')}${bar(col.supply, col.supply > 0.5 ? 'green' : 'red')}
+      ${kv('驻军', Math.round(col.garrison))}
+    </div>`;
+  }).join('');
+}
+
+// ── 条约 ──
+function renderTreaties(civ) {
+  const list = treatiesOf(civ.id);
+  if (!list.length) return '<div class="empty-hint">未缔结任何条约</div>';
+  return list.map(t => {
+    const o = state.civsMap.get(t.a === civ.id ? t.b : t.a);
+    const remain = Math.max(0, t.expires - state.gameTime);
+    return `<div class="faction-item ${t.type === 'alliance' ? 'alliance' : t.type === 'vassal' ? 'vassal' : t.type === 'reparation' ? 'war' : 'trade'}">
+      <div style="display:flex;justify-content:space-between">
+        ${o ? civLink(o.id, o.name, o.color) : '？'}
+        <span class="badge" style="color:#5fa8d3;border-color:#5fa8d3">${CONFIG.treatyNames[t.type]}</span>
+      </div>
+      <div class="small muted">余 ${remain} 回${t.type === 'vassal' && civ.overlord === o?.id ? ' · 我方为附庸' : ''}</div>
+    </div>`;
+  }).join('');
+}
+
+// ── 伟人 ──
+function renderFigures(civ) {
+  const figs = figuresOf(civ.id);
+  if (!figs.length) return `<div class="empty-hint">当世无伟人降世。提高科技与人口可提升降临概率。</div>`;
+  return figs.map(f => {
+    const age = state.gameTime - f.born;
+    return `<div class="faction-item" style="border-left:3px solid ${f.color}">
+      <div style="display:flex;justify-content:space-between"><b style="color:${f.color}">${f.typeName} · ${U.esc(f.name)}</b><span class="small muted">${age}/${f.lifespan}回</span></div>
+      ${bar(age / f.lifespan)}
+      <div class="small muted">${effectText(f)}</div>
+    </div>`;
+  }).join('');
+}
+function effectText(f) {
+  const map = { techRate: '科研', military: '军力', morale: '士气', stability: '稳定', diplomacy: '外交', economy: '经济', trade: '贸易', culture: '文化' };
+  return Object.entries(f.effects).map(([k, v]) => `${map[k] || k} +${Math.round(v * 100)}%`).join(' · ');
+}
+
+// ── 种族政策 ──
+function renderGenocide(civ) {
+  const opts = [['coexist', '和平共处'], ['isolate', '隔离排斥'], ['assimilate', '同化归流'], ['exterminate', '种族灭绝']];
+  return `
+    <div class="small muted" style="margin-bottom:6px">对本国治下及邻近各族的整体国策。极端政策将推高全球压力、激化四界矛盾。</div>
+    ${CONFIG.races.filter(r => r !== civ.race).map(race => {
+      const cur = civ.racePolicy[race];
+      return `<div class="policy-item">
+        <div style="margin-bottom:4px"><span class="race-${race}">${raceNames[race]}</span></div>
+        <div class="chron-filter">
+          ${opts.map(([v, label]) => `<span class="tab ${cur === v ? 'active' : ''}" data-policy="${civ.id}|${race}|${v}" style="${v === 'exterminate' && cur === v ? 'border-color:#e05252;color:#e05252' : ''}">${label}</span>`).join('')}
+        </div>
+      </div>`;
+    }).join('')}
+    <div class="policy-item" style="margin-top:8px">
+      <button class="${civ.forcedAssimilation ? 'danger' : ''}" data-assim="${civ.id}">强制同化：${civ.forcedAssimilation ? '开启中（点击关闭）' : '已关闭（点击开启）'}</button>
+      <div class="small muted" style="margin-top:4px">强制同化将大幅提升文化渗透速率，但易激起反抗。</div>
+    </div>`;
+}
+
+// ── 全球压力 ──
+function renderPressure(civ) {
+  const GP = CONFIG.globalPressure;
+  const phaseNames = { stable: ['稳定', 'good'], warning: ['警觉', ''], crisis: ['危机', 'bad'], critical: ['临界', 'bad'] };
+  const [pn, pc] = phaseNames[state.pressurePhase];
+  const carrying = Math.round(3000 + state.civs.reduce((a, c) => a + c.tech * 50 + c.reforms * 200, 0));
+  const totalPop = state.civs.reduce((a, c) => a + c.population, 0);
+  const myCE = civ.ceAvg.toFixed(2);
+  return `
+    ${kv('全球压力', Math.round(state.globalPressure) + ' / ' + GP.maxPressure, pc)}${bar(state.globalPressure / GP.maxPressure, 'red')}
+    ${kv('当前相位', pn, pc)}
+    ${kv('本文明熵贡献', myCE + '/回（30回均值）')}
+    ${kv('世界承载上限', U.fmtPop(carrying))}
+    ${kv('世界总人口', U.fmtPop(totalPop), totalPop > carrying ? 'bad' : 'good')}
+    ${kv('悖论裂隙', state.causality.rifts.length + ' 处', state.causality.rifts.length ? 'bad' : 'good')}
+    ${kv('和谐进度', state.harmony.counter + ' / ' + GP.harmonyRequiredTurns + ' 回')}
+    <div class="small muted" style="margin-top:6px">战争、人口与工业皆推升全球压力。压力满溢将引发天倾之灾；若各族文明智慧足够，则可能触及技术奇点。</div>`;
+}
+
+// ── 因果律 ──
+function renderCausality(civ) {
+  const C = CONFIG.causality;
+  const acts = [
+    ['因果回溯', C.revertCost, '时间倒流至上一锚点'],
+    ['历史重构', C.eraseCost, '将该文明从历史中抹除（会产生裂隙）'],
+    ['制度改革', C.reformCost, '目标文明焕然一新'],
+    ['技术加速', C.techBoostCost, '目标文明科技跃进'],
+  ];
+  return `
+    ${kv('可用因果点', state.causality.points + ' ✦', 'good')}
+    ${kv('时间锚点', state.causality.snapshots.length + ' 个')}
+    <div style="margin-top:8px" class="small muted">— 因果操作（在天机阁执行） —</div>
+    ${acts.map(([n, c, d]) => `<div class="policy-item"><b>${n}</b> <span style="color:${state.causality.points >= c ? '#d4a843' : '#666'}">· ${c}✦</span><div class="small muted">${d}</div></div>`).join('')}
+    <div class="small muted" style="margin-top:6px">因果点来源：科技突破、和平缔结、黄金时代、外交成功、全球议题成功。</div>`;
+}
+
+// ── 模因演化 ──
+function renderMemetics(civ) {
+  const kindLabel = { ark: ['共生之道', '#52b788'], predator: ['掠食思潮', '#e05252'], transcend: ['超验主义', '#5fa8d3'], hybrid: ['杂交思潮', '#b44cd4'] };
+  const mine = state.memes.filter(m => m.hosts.has(civ.id));
+  return `
+    ${mine.length ? `<div class="small muted" style="margin-bottom:4px">本文明流行的思潮：</div>` : ''}
+    ${mine.map(m => memeBox(m, true)).join('')}
+    <div style="margin-top:8px" class="small muted">— 四界思潮图景 —</div>
+    ${state.memes.length ? state.memes.map(m => memeBox(m, m.hosts.has(civ.id))).join('') : '<div class="empty-hint">四界尚无思潮涌动</div>'}`;
+}
+function memeBox(m, owned) {
+  const [label, color] = { ark: ['共生', '#52b788'], predator: ['掠食', '#e05252'], transcend: ['超验', '#5fa8d3'], hybrid: ['杂交', '#b44cd4'] }[m.kind] || ['?', '#888'];
+  const hosts = [...m.hosts].map(id => state.civsMap.get(id)).filter(Boolean);
+  return `<div class="${owned ? 'meme-box' : 'faction-item'}">
+    <div style="display:flex;justify-content:space-between">
+      <b style="color:${m.color}">${U.esc(m.name)}</b>
+      <span class="badge" style="color:${color};border-color:${color}">${label}</span>
+    </div>
+    <div class="small muted">毒力 ${(m.virulence * 100).toFixed(0)}% · 宿主 ${hosts.length} 国 · 源自 ${U.esc(m.origin || '？')}</div>
+    ${hosts.length ? `<div class="small">${hosts.slice(0, 5).map(h => civLink(h.id, h.name, h.color)).join('、')}${hosts.length > 5 ? '…' : ''}</div>` : ''}
+  </div>`;
+}
+
+// ── 技术浪潮 ──
+function renderTechwave(civ) {
+  const TW = CONFIG.techWaveConfig;
+  const idx = state.wave.index;
+  return `
+    ${kv('当前浪潮', idx >= 0 ? TW.waveNames[idx] : '前夜')}
+    ${kv('加成系数', idx >= 0 ? '×' + TW.waveBonuses[idx] : '×1.0', idx >= 0 ? 'good' : '')}
+    ${kv('下一浪潮', state.wave.timer > 1e8 ? '已至尽头' : Math.round(state.wave.timer) + ' 回后')}
+    <div style="margin-top:8px" class="small muted">— 浪潮纪年 —</div>
+    ${TW.waveNames.map((n, i) => {
+      const done = i <= idx, active = i === idx;
+      const reached = state.civs.filter(c => c.tech >= [0, 25, 80, 180, 350, 600][Math.min(5, Math.floor(i / 2))] + (i === 0 ? 0 : i * 8)).length;
+      return `<div class="small" style="padding:2px 0;color:${done ? '#90caf9' : '#66707c'}">
+        ${done ? '◈' : '◇'} ${i + 1}. ${n} ×${TW.waveBonuses[i]}${active ? ' <span style="color:#d4a843">← 当前</span>' : done ? '' : ''}</div>`;
+    }).join('')}
+    <div class="small muted" style="margin-top:6px">本文明科技 ${civ.tech.toFixed(0)} · 浪潮惠及所有文明的产出与科研。</div>`;
+}
+
+// ── 全球议题 ──
+function renderIssues(civ) {
+  const G = CONFIG.globalIssueConfig;
+  if (state.issue) {
+    const p = state.issue.contributed / state.issue.needed;
+    return `
+      <div style="text-align:center;margin-bottom:6px"><span class="badge" style="color:#ff9800;border-color:#ff9800">进行中</span></div>
+      ${kv('议题', state.issue.type, 'bad')}
+      ${kv('协作进度', Math.round(p * 100) + '%')}${bar(p, 'gold')}
+      ${kv('剩余时间', Math.max(0, state.issue.expires - state.gameTime) + ' 回')}
+      ${kv('本文明贡献', '随稳定与外交水涨船高')}
+      <div class="small muted" style="margin-top:6px">成功则全球压力大幅回落；失败则压力激升、诸国交恶。</div>`;
+  }
+  return `
+    ${kv('当前', '无议题', 'good')}
+    ${kv('下一议题', Math.max(0, state.issueTimer) + ' 回后浮现')}
+    <div class="small muted">四界将不定期面临气候变化、资源枯竭、全球瘟疫、小行星威胁、生态崩溃等共同考验。</div>`;
+}
+
+// ── 编年史 ──
+function renderChronicle(civ) {
+  const filters = [['all', '全部'], ['war', '战争'], ['diplo', '外交'], ['tech', '科技'], ['civ', '文明'], ['disaster', '灾变'], ['gold', '纪元']];
+  const cur = state.chronicleFilter;
+  const list = state.chronicle.filter(e => cur === 'all' || e.kind === cur).slice(-140).reverse();
+  return `
+    <div class="chron-filter">
+      ${filters.map(([k, n]) => `<span class="tab ${cur === k ? 'active' : ''}" data-filter="${k}">${n}</span>`).join('')}
+    </div>
+    <div class="chron-list">
+      ${list.map(e => `<div class="chron-item chron-kind-${e.kind}"><span class="chron-turn">${e.turn}</span><span style="color:${e.color}">${U.esc(e.text)}</span></div>`).join('') || '<div class="empty-hint">史册空白</div>'}
+    </div>`;
+}
+
+// 编年史筛选（事件委托）
+export function initChronicleFilter() {
+  document.getElementById('chronicleTab').addEventListener('click', (e) => {
+    const f = e.target.closest('[data-filter]');
+    if (!f) return;
+    state.chronicleFilter = f.dataset.filter;
+    refreshCivPanel(true);
+  });
+}
+
+// ─────────────────────────── 状态条刷新 ───────────────────────────
+export function uiTick() {
+  // 顶栏
+  $('topTurn').textContent = '纪元 ' + state.gameTime;
+  $('topCivs').textContent = '文明 ' + state.civs.length;
+  $('topWave').textContent = state.wave.index >= 0 ? `浪潮 · ${CONFIG.techWaveConfig.waveNames[state.wave.index]}` : '浪潮 · 前夜';
+
+  // 熵条
+  const p = state.globalPressure / CONFIG.globalPressure.maxPressure;
+  $('entropyFill').style.width = (100 - p * 100) + '%';
+  const phaseText = { stable: '稳定', warning: '警觉', crisis: '危机', critical: '临界' }[state.pressurePhase];
+  $('entropyPhaseLabel').textContent = `全球压力 · ${phaseText}（${Math.round(state.globalPressure)}）`;
+  $('causalityPts').textContent = `因果 ✦ ${state.causality.points}`;
+
+  // 情报面板 / 总览
+  if (state.selectedCivId != null) refreshCivPanel();
+  else renderWorldOverview();
+}

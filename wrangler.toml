@@ -1,0 +1,5 @@
+# Cloudflare Pages 配置
+# 部署：npx wrangler pages deploy .
+name = "four-realms-era"
+pages_build_output_dir = "."
+compatibility_date = "2024-12-01"

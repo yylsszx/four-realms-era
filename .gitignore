@@ -1,0 +1,11 @@
+# 系统
+.DS_Store
+Thumbs.db
+
+# 工具缓存
+.wrangler/
+node_modules/
+*.log
+
+# 本地临时
+tmp/
