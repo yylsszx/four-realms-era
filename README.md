@@ -36,7 +36,9 @@
 
 ## ✦ 游玩
 
-**在线版**：[Cloudflare Pages 部署地址见 Release/公告]（或按下方自行部署）
+**在线版**：<https://four-realms-era.pages.dev>
+
+**源码仓库**：<https://github.com/yylsszx/four-realms-era>
 
 **本地运行**：纯静态站点，任意静态服务器皆可：
 
