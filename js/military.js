@@ -59,8 +59,8 @@ export function militaryTick() {
 // 返回是否实际发生战斗
 function executeWarTurn(civ, wars) {
   const mods = civ._mods || {};
-  // 挑选目标：战损比最优的敌人
-  let best = null;
+  // 挑选目标：优先能实际接战（接壤）的敌人，避免对无接壤者浪费进攻预算
+  let best = null, bestTarget = -1;
   for (const w of wars) {
     const enemy = state.civsMap.get(w.enemy);
     if (!enemy || enemy.isDeleted) continue;
@@ -69,11 +69,25 @@ function executeWarTurn(civ, wars) {
     if (!best || score > best.score) best = { enemy, rel: w.rel, score };
   }
   if (!best) return false;
-  const { enemy, rel } = best;
 
-  // 敌方与我接壤的可攻击格
-  const target = pickTargetCell(civ, enemy);
-  if (target < 0) return false;
+  // 无接壤时退而求其次：遍历其它交战国找有接壤者
+  let target = pickTargetCell(civ, best.enemy);
+  if (target < 0) {
+    let alt = null, altScore = -Infinity;
+    for (const w of wars) {
+      const enemy = state.civsMap.get(w.enemy);
+      if (!enemy || enemy.isDeleted) continue;
+      const t = pickTargetCell(civ, enemy);
+      if (t >= 0) {
+        const sc = civ.military.power / Math.max(1, enemy.military.power);
+        if (sc > altScore) { altScore = sc; alt = { enemy, rel: w.rel }; bestTarget = t; }
+      }
+    }
+    if (!alt) return false;
+    best = alt;
+    target = bestTarget;
+  }
+  const { enemy, rel } = best;
 
   // 我方被夺土地 → 复仇渴望
   const losing = (rel.warScoreB > rel.warScoreA + 3 && rel.a === civ.id) || (rel.warScoreA > rel.warScoreB + 3 && rel.b === civ.id);
@@ -123,19 +137,15 @@ function executeWarTurn(civ, wars) {
         addEvent(`${enemy.name} 首都陷落，社稷倾覆`, '#ff5555', 'war', true);
       }
     }
-    // 闪电战：高机动连续占领
-    if (rng.chance(A.blitzkriegEffectiveness * ((mods.agility) || (raceMobility(civ) * 0.3)))) {
+    // 闪电战：高机动连续占领（仅在战果领先时发动，避免战局随机暴走）
+    const myLead = (rel.a === civ.id ? rel.warScoreA - rel.warScoreB : rel.warScoreB - rel.warScoreA);
+    if (myLead >= 3 && rng.chance(A.blitzkriegEffectiveness * 0.45 * raceMobility(civ))) {
       const t2 = pickTargetCell(civ, enemy);
       if (t2 >= 0) {
         setOwner(t2, civ.id);
         state.grid.occPhase[t2] = 1; state.grid.occTimer[t2] = 22;
         spawnEffect('battle', t2, { color: civ.color, crit: false, siege: false });
       }
-    }
-    // 多重打击
-    if (rng.chance(A.multiAttackBaseChance)) {
-      const t3 = pickTargetCell(civ, enemy);
-      if (t3 >= 0 && rng.next() < p) { setOwner(t3, civ.id); state.grid.occPhase[t3] = 1; state.grid.occTimer[t3] = 22; }
     }
   } else {
     civ.military.power = Math.max(2, civ.military.power * (1 - 0.028 * A.destructionMultiplier));

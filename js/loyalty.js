@@ -180,7 +180,8 @@ export function cultureTick() {
     if (civ.isDeleted) continue;
     const border = borderCells(civ);
     const mods = civ._mods || {};
-    const resistance = 1 / (1 + (mods.assimilation || 1) * 0.5) * (1 + civ.culture * 0.8) * (1 + civ.cohesion * 0.6);
+    // 抗性 = 自身文明向心力（文化 × 凝聚 × 稳定）；与自身"同化力"无关——那是进攻属性
+    const resistance = 1 / (1 + civ.cohesion * 0.9) * (1 + civ.culture * 0.8) * (1 + civ.economy.stability * 0.7);
     for (let k = (civ._cultureCursor || 0); k < Math.min(border.length, (civ._cultureCursor || 0) + 6); k++) {
       const i = border[k];
       // 找出最强的异文化邻国

@@ -1,15 +1,234 @@
 // ═══════════════════════════════════════════════════════════
-// ai.js — 文明决策：扩张 / 战和 / 条约 / 殖民 / 政策 / 改革
-// 每 4 回合思考一次（错峰调度）
+// ai.js — 分层文明决策系统（HRL-IM/CBS 式多层 Q 表架构）
+//
+// 设计源自 RTS 微操研究的分层多 Q 表思路（上层"军队整体"聚类策略选择 +
+// 下层"单单位"战术执行 + 影响图哈希观测压缩），适配到文明引擎的
+// 观测空间（国势八维）与动作空间（宏观五策 + 战和/政策战术动作）：
+//
+//   ┌ 观测压缩层（影响图哈希）────────────────────────┐
+//   │ 国势八维 → 混合进制状态码（7776 个状态桶）           │
+//   │ 相对国力·战争状态·疲劳·稳定·疆域·粮食·威胁·全球压力  │
+//   └─────────────────────────────────────┘
+//              ↓ obsCode(civ)
+//   ┌ 上层：宏观策略 Q 表（文明整体，按种族共享 → 种族战略文化）┐
+//   │ 动作：开拓 / 内政 / 征伐 / 守成 / 远殖                │
+//   └─────────────────────────────────────┘
+//              ↓ strategy 调制
+//   ┌ 下层：战术执行 Q 表（单点决策）───────────────────┐
+//   │ · 战和 Q 表：对每段邦交 → 升级 / 维持 / 缓和         │
+//   │ · 政策 Q 表：四种国策取向                          │
+//   │ · 扩张目标：启发式评分 + 策略调制（战时蚕食敌境）      │
+//   └─────────────────────────────────────┘
+//              ↓ 回合结果
+//   ┌ 强化学习闭环（在线 Q-learning）────────────────────┐
+//   │ reward = Δ疆域 + Δ稳定 + Δ相对国力 + Δ人口 − 疲劳损耗  │
+//   │ Q[s,a] += α(r + γ·maxQ[s′] − Q[s,a])  ε-greedy 探索 │
+//   └─────────────────────────────────────┘
+//
+// 特性：
+//   · 静态可部署：纯 Q 表（Float32Array），无神经网络依赖；
+//   · 可解释：国策切换写入编年史，情报面板实时可见；
+//   · 在线学习：随对局自适应（打不过学会避战，扩张过载学会守成）；
+//   · 硬约束安全栏：条约、双线作战、附庸身份等规则学习器不可越过；
+//   · 持久化：Q 表随存档保存（见 saveload.js ↔ aiBrainSerialize）。
 // ═══════════════════════════════════════════════════════════
 import { CONFIG, state, U, rng, addEvent } from './core.js';
 import { TERRAIN, RES, setOwner, cellX, cellY, nearestCivDist } from './world.js';
-import { civStrength, borderCells, ensureCache, foundColony, applyReform, collectMods, raceTraits, spawnRandomCiv } from './civs.js';
-import { relOf, adjustRel, declareWar, makePeace, proposeTreaty, hasTreaty, warsOf } from './diplomacy.js';
-import { spawnEffect } from './render.js';
+import { civStrength, borderCells, ensureCache, foundColony, applyReform, collectMods, raceTraits, spawnRandomCiv, isAtWar } from './civs.js';
+import { relOf, declareWar, makePeace, proposeTreaty, hasTreaty, warsOf } from './diplomacy.js';
 
-const THINK = 4;
+const THINK = 4;                 // 决策错峰间隔（回合/文明）
+const ALPHA = 0.12;              // 学习率
+const GAMMA = 0.92;              // 折扣因子
 
+// ─────────────────────────── 宏观策略定义 ───────────────────────────
+export const STRATEGIES = [
+  { key: 'EXPAND',     name: '开拓', icon: '◈', color: '#7ec8a9', desc: '积极拓殖，广占沃土' },
+  { key: 'DEVELOP',    name: '内政', icon: '❖', color: '#90caf9', desc: '休养生息，兴学重教' },
+  { key: 'WAR',        name: '征伐', icon: '⚔', color: '#e05252', desc: '厉兵秣马，剑指四邻' },
+  { key: 'CONSOLIDATE',name: '守成', icon: '⛨', color: '#d4a843', desc: '固本培元，消弭内忧' },
+  { key: 'COLONIZE',   name: '远殖', icon: '✦', color: '#ff9800', desc: '扬帆远疆，另辟基业' },
+];
+const SIdx = { EXPAND: 0, DEVELOP: 1, WAR: 2, CONSOLIDATE: 3, COLONIZE: 4 };
+
+// ─────────────────────────── 观测压缩（影响图哈希） ───────────────────────────
+// 八维离散 → 混合进制状态码
+const OBS_RADIX = [4, 2, 3, 3, 3, 3, 3, 4];  // 7776 状态
+const OBS_SIZE = OBS_RADIX.reduce((a, b) => a * b, 1);
+// 维度：0相对国力 1交战 2疲劳 3稳定 4疆域 5粮食 6威胁 7全球压力
+function obsCode(civ) {
+  const wars = warsOf(civ.id);
+  const myS = civStrength(civ);
+
+  // 相对国力：对已接触邻邦的均值
+  let relPow = 1;
+  const contacted = [];
+  for (const o of state.civs) {
+    if (o.id === civ.id || o.isDeleted) continue;
+    const r = relOf(civ.id, o.id);
+    if (r.contact) contacted.push(o);
+  }
+  if (contacted.length) {
+    let sum = 0;
+    for (const o of contacted) sum += civStrength(o);
+    relPow = myS / (sum / contacted.length);
+  }
+  const d0 = relPow >= 1.6 ? 3 : relPow >= 1.1 ? 2 : relPow >= 0.7 ? 1 : 0;
+
+  const d1 = wars.length > 0 ? 1 : 0;
+  const d2 = civ.military.fatigue >= 55 ? 2 : civ.military.fatigue >= 25 ? 1 : 0;
+  const d3 = civ.economy.stability >= 0.62 ? 2 : civ.economy.stability >= 0.34 ? 1 : 0;
+
+  const adminCap = 18 + civ.tech * 0.35 + civ.reforms * 9 + civ.stage * 8;
+  const terr = civ.territory.length;
+  const d4 = terr > adminCap * 1.25 ? 2 : terr < adminCap * 0.6 ? 0 : 1;
+
+  const foodPer = civ.resources.food / Math.max(1, civ.population * 0.5);
+  const d5 = foodPer >= 1.2 ? 2 : foodPer >= 0.5 ? 1 : 0;
+
+  // 威胁：最强接触邻军力 / 我军力（交战国额外 +1 档）
+  let threatRatio = 0, atWarWith = false;
+  for (const o of contacted) {
+    const r = relOf(civ.id, o.id);
+    const ratio = o.military.power / Math.max(1, civ.military.power);
+    if (ratio > threatRatio) { threatRatio = ratio; atWarWith = r.war; }
+  }
+  let d6 = threatRatio >= 1.2 ? 2 : threatRatio >= 0.7 ? 1 : 0;
+  if (atWarWith && d6 < 2) d6++;
+
+  const d7 = { stable: 0, warning: 1, crisis: 2, critical: 3 }[state.pressurePhase] || 0;
+
+  return d0 * (OBS_RADIX[1] * OBS_RADIX[2] * OBS_RADIX[3] * OBS_RADIX[4] * OBS_RADIX[5] * OBS_RADIX[6] * OBS_RADIX[7])
+       + d1 * (OBS_RADIX[2] * OBS_RADIX[3] * OBS_RADIX[4] * OBS_RADIX[5] * OBS_RADIX[6] * OBS_RADIX[7])
+       + d2 * (OBS_RADIX[3] * OBS_RADIX[4] * OBS_RADIX[5] * OBS_RADIX[6] * OBS_RADIX[7])
+       + d3 * (OBS_RADIX[4] * OBS_RADIX[5] * OBS_RADIX[6] * OBS_RADIX[7])
+       + d4 * (OBS_RADIX[5] * OBS_RADIX[6] * OBS_RADIX[7])
+       + d5 * (OBS_RADIX[6] * OBS_RADIX[7])
+       + d6 * OBS_RADIX[7]
+       + d7;
+}
+
+function decodeObs(code) {
+  const d = new Array(8);
+  let c = code;
+  for (let k = 7; k >= 0; k--) { d[k] = c % OBS_RADIX[k]; c = (c / OBS_RADIX[k]) | 0; }
+  return d;
+}
+
+// ─────────────────────────── Q 表存储 ───────────────────────────
+// 宏观策略：每种族一张（共享 → 种族战略文化，同族互相受益）
+const macroQ = {
+  human: new Float32Array(OBS_SIZE * STRATEGIES.length),
+  calamity: new Float32Array(OBS_SIZE * STRATEGIES.length),
+  nether: new Float32Array(OBS_SIZE * STRATEGIES.length),
+  end: new Float32Array(OBS_SIZE * STRATEGIES.length),
+};
+// 战和战术：relPow(4) × 邦交(3) × 疲劳(3) × 交战(2) = 72 态 × 3 动作（维持/升级/缓和）
+const WAR_ACTIONS = ['HOLD', 'ESCALATE', 'DEESCALATE'];
+const WAR_OBS = 4 * 3 * 3 * 2;
+const warQ = new Float32Array(WAR_OBS * WAR_ACTIONS.length);
+// 政策战术：交战(2) × 饥荒(2) × 稳定(3) × 民心(3) = 36 态 × 4 预设
+const POLICY_PRESETS = [
+  { key: 'war',      name: '战时动员', military: 0.62, research: 0.22, tax: 0.46 },
+  { key: 'growth',   name: '生息养民', military: 0.24, research: 0.34, tax: 0.16 },
+  { key: 'science',  name: '兴学重教', military: 0.18, research: 0.62, tax: 0.32 },
+  { key: 'recovery', name: '休养生息', military: 0.18, research: 0.24, tax: 0.1 },
+];
+const POLICY_OBS = 2 * 2 * 3 * 3;
+const policyQ = new Float32Array(POLICY_OBS * POLICY_PRESETS.length);
+
+// 启发式先验播种：开局即有合理行为，学习负责精化（不依赖冷启动探索）
+(function seedPriors() {
+  for (let s = 0; s < OBS_SIZE; s++) {
+    const d = decodeObs(s);
+    const [relPow, atWar, fatigue, stab, ext, food, threat, pressure] = d;
+    const bias = [0, 0, 0, 0, 0];
+    if (atWar) { bias[SIdx.CONSOLIDATE] += 0.5; bias[SIdx.WAR] += 0.2; }
+    if (threat === 2) { bias[SIdx.CONSOLIDATE] += 0.55; bias[SIdx.WAR] -= 0.25; }
+    if (relPow === 3 && !atWar && threat <= 1) { bias[SIdx.WAR] += 0.3; bias[SIdx.EXPAND] += 0.35; }
+    if (relPow === 0) { bias[SIdx.DEVELOP] += 0.3; bias[SIdx.CONSOLIDATE] += 0.2; }
+    if (ext === 2) { bias[SIdx.CONSOLIDATE] += 0.55; bias[SIdx.EXPAND] -= 0.3; bias[SIdx.COLONIZE] -= 0.2; }
+    if (food === 0) bias[SIdx.DEVELOP] += 0.45;
+    if (pressure >= 2) bias[SIdx.CONSOLIDATE] += 0.2;
+    bias[SIdx.EXPAND] += 0.1; bias[SIdx.DEVELOP] += 0.1;
+    for (const race of CONFIG.races) {
+      const q = macroQ[race];
+      for (let a = 0; a < STRATEGIES.length; a++) q[s * STRATEGIES.length + a] = bias[a];
+    }
+    // 种族个性偏置（先验，非硬编码）
+    macroQ.calamity[s * STRATEGIES.length + SIdx.WAR] += 0.25;
+    macroQ.calamity[s * STRATEGIES.length + SIdx.EXPAND] += 0.1;
+    macroQ.end[s * STRATEGIES.length + SIdx.DEVELOP] += 0.15;
+    macroQ.end[s * STRATEGIES.length + SIdx.WAR] -= 0.2;
+    macroQ.nether[s * STRATEGIES.length + SIdx.COLONIZE] += 0.12;
+  }
+  for (let s = 0; s < WAR_OBS; s++) {
+    const atWar = s % 2, fatigue = ((s / 2) | 0) % 3, rel = ((s / 6) | 0) % 3, pw = (s / 18) | 0;
+    if (atWar && fatigue === 2) warQ[s * 3 + 2] += 0.4;            // 疲劳交战 → 缓和
+    if (atWar && pw === 3) warQ[s * 3 + 1] += 0.3;                  // 占优 → 升级
+    if (!atWar && rel === 0 && pw === 3) warQ[s * 3 + 1] += 0.25;  // 敌视且强 → 升级
+    if (!atWar && rel === 2) warQ[s * 3 + 0] += 0.25;              // 友邦 → 维持
+  }
+  for (let s = 0; s < POLICY_OBS; s++) {
+    const hap = s % 3, stab = ((s / 3) | 0) % 3, famine = ((s / 9) | 0) % 2, atWar = (s / 18) | 0;
+    if (atWar) policyQ[s * 4 + 0] += 0.5;
+    if (famine) policyQ[s * 4 + 1] += 0.4;
+    if (!atWar && !famine && stab === 0) policyQ[s * 4 + 3] += 0.35;
+    if (!atWar && !famine && stab === 2) policyQ[s * 4 + 2] += 0.25;
+  }
+})();
+
+// ─────────────────────────── 学习原语 ───────────────────────────
+function argmax(Q, s, nActions) {
+  let best = 0, bv = -Infinity;
+  for (let a = 0; a < nActions; a++) { const v = Q[s * nActions + a]; if (v > bv) { bv = v; best = a; } }
+  return best;
+}
+function qUpdate(Q, s, a, r, s2, nActions) {
+  const i = s * nActions + a;
+  const maxNext = Math.max(...Array.from(Q.subarray(s2 * nActions, s2 * nActions + nActions)));
+  Q[i] += ALPHA * (r + GAMMA * maxNext - Q[i]);
+}
+function epsGreedy(Q, s, nActions, eps) {
+  if (rng.next() < eps) return rng.int(0, nActions - 1);
+  return argmax(Q, s, nActions);
+}
+
+// ─────────────────────────── 奖励函数 ───────────────────────────
+function relPowerNow(civ) {
+  let sum = 0, n = 0;
+  for (const o of state.civs) {
+    if (o.id === civ.id || o.isDeleted) continue;
+    if (!relOf(civ.id, o.id).contact) continue;
+    sum += civStrength(o); n++;
+  }
+  return n ? civStrength(civ) / (sum / n) : 1;
+}
+
+function snapBase(civ) {
+  return {
+    terr: civ.territory.length,
+    stab: civ.economy.stability,
+    pop: civ.population,
+    fat: civ.military.fatigue,
+    won: civ.stats.battlesWon,
+    lost: civ.stats.battlesLost,
+    relPow: relPowerNow(civ),
+  };
+}
+
+// 国势增量 → 标量奖励（各分量归一化后加权，限幅防止单事件主导）
+function computeReward(civ, b) {
+  const dTerr = (civ.territory.length - b.terr) / Math.max(6, b.terr * 0.5);
+  const dStab = (civ.economy.stability - b.stab) * 2.0;
+  const dRel = (relPowerNow(civ) - b.relPow) / 1.5;
+  const dPop = (civ.population - b.pop) / Math.max(6, b.pop) * 1.2;
+  const dFat = (civ.military.fatigue - b.fat) * -0.012;
+  const dBat = ((civ.stats.battlesWon - b.won) - (civ.stats.battlesLost - b.lost)) * 0.05;
+  return U.clamp(dTerr * 1.0 + dStab + dRel * 0.9 + dPop + dFat + dBat, -1.6, 1.6);
+}
+
+// ─────────────────────────── 决策主循环 ───────────────────────────
 export function aiTick() {
   const devExpansion = (state.devRates?.expansion ?? 5) / 5;
   for (const civ of state.civs) {
@@ -18,12 +237,36 @@ export function aiTick() {
     const mods = civ._mods || collectMods(civ);
     ensureCache(civ);
 
+    // ── 宏观策略：学习更新 + ε-greedy 选择 ──
+    const s = obsCode(civ);
+    const ai = civ.ai;
+    if (ai.lastObs >= 0 && ai.lastAct >= 0 && ai.base) {
+      const r = computeReward(civ, ai.base);
+      qUpdate(macroQ[civ.race] || macroQ.human, ai.lastObs, ai.lastAct, r, s, STRATEGIES.length);
+    }
+    const eps = U.clamp(0.05 + (mods.aggression || 0.7) * 0.06, 0.05, 0.16);
+    let act = epsGreedy(macroQ[civ.race] || macroQ.human, s, STRATEGIES.length, eps);
+    // 防抖（避免国策抖动）：双重门槛 ——
+    //   1) 最小停留：换策后 48 回合内不再换；
+    //   2) 优势阈值：新策略 Q 值需领先当前策略 0.15 才切换
+    if (ai.strat >= 0 && act !== ai.strat) {
+      const Q = macroQ[civ.race] || macroQ.human;
+      const dwell = state.gameTime - (ai.stratSince || 0) < 48;
+      const margin = Q[s * STRATEGIES.length + act] < Q[s * STRATEGIES.length + ai.strat] + 0.15;
+      if (dwell || margin) act = ai.strat;
+    }
+    if (act !== ai.strat) ai.stratSince = state.gameTime;
+    ai.lastObs = s; ai.lastAct = act;
+    ai.base = snapBase(civ);
+    setStrategy(civ, act);
+
+    // ── 战术层执行（各按不同节奏，避免决策抖动） ──
     thinkExpansion(civ, mods, devExpansion);
     if ((civ.id + state.gameTime) % (THINK * 5) === 0) thinkWarPeace(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 12) === 0) thinkTreaties(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 3) === 0) thinkColony(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 10) === 0) thinkPolicies(civ, mods);
-    if ((civ.id + state.gameTime) % (THINK * 20) === 0) thinkReform(civ);
+    if ((civ.id + state.gameTime) % (THINK * 20) === 0) thinkReform(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 25) === 0) thinkRacePolicy(civ, mods);
   }
   // 新文明自然萌发
@@ -32,23 +275,50 @@ export function aiTick() {
   }
 }
 
-// ─────────────────────────── 扩张 ───────────────────────────
+function setStrategy(civ, act) {
+  const ai = civ.ai;
+  if (ai.strat === act) return;
+  const prev = ai.strat >= 0 ? STRATEGIES[ai.strat] : null;
+  ai.strat = act;
+  const cur = STRATEGIES[act];
+  // 立国初期不刷屏：建国 30 回合内或首次决策不播报
+  // 注：addEvent 已同时写入事件日志与编年史，无需再调 chronicle
+  if (prev && state.gameTime - civ.born > 30) {
+    addEvent(`${civ.name} 国策由【${prev.name}】转向【${cur.name}】`, cur.color, 'civ');
+  }
+}
+
+// 当前国策（UI 用）
+export function currentStrategy(civ) {
+  const a = civ.ai?.strat;
+  return (a === undefined || a === null || a < 0) ? null : STRATEGIES[a];
+}
+
+// ─────────────────────────── 战术：扩张目标选择 ───────────────────────────
+function strategyOf(civ) { const a = civ.ai.strat; return (a === undefined || a === null || a < 0) ? STRATEGIES[0] : STRATEGIES[a]; }
+
 function thinkExpansion(civ, mods, devExpansion) {
+  const strat = strategyOf(civ);
   const g = state.grid;
   const terr = civ.territory.length;
   const adminCap = 18 + civ.tech * 0.35 + civ.reforms * 9 + civ.stage * 8;
   const density = civ.population / Math.max(1, terr);
-  const desire = 0.18 * state.dynamic.expansion * state.dynamic.expansionFrequency * devExpansion *
-    (mods.aggression * 0.5 + Math.min(1, density * 0.35)) *
-    (terr > adminCap * 1.4 ? 0.35 : 1) *
+
+  // 策略调制：开拓/远殖更积极；守成/内政收敛
+  const stratMul = { EXPAND: 1.7, DEVELOP: 0.55, WAR: 0.8, CONSOLIDATE: 0.45, COLONIZE: 0.85 }[strat.key] || 1;
+  const overext = terr > adminCap * 1.4 ? 0.35 : 1;
+  const desire = 0.18 * stratMul * state.dynamic.expansion * state.dynamic.expansionFrequency * devExpansion *
+    (mods.aggression * 0.5 + Math.min(1, density * 0.35)) * overext *
     (civ.economy.stability < 0.3 ? 0.3 : 1);
   if (!rng.chance(Math.min(0.95, desire))) return;
 
   const border = borderCells(civ);
   if (!border.length) return;
-  // 采样找最优目标格
+
+  // 采样找最优目标格（启发式评分 + 策略调制）
   let best = -1, bestScore = -1;
   const samples = Math.min(border.length, 10);
+  const minScore = strat.key === 'CONSOLIDATE' ? 0.75 : strat.key === 'DEVELOP' ? 0.55 : 0;
   for (let s = 0; s < samples; s++) {
     const i = border[rng.int(0, border.length - 1)];
     const cx = cellX(i), cy = cellY(i);
@@ -67,7 +337,7 @@ function thinkExpansion(civ, mods, devExpansion) {
       if (score > bestScore) { bestScore = score; best = ni; }
     }
   }
-  if (best < 0) return;
+  if (best < 0 || bestScore < minScore) return;
   const cost = 2.2 * TERRAIN[g.terrain[best]].cost * state.dynamic.expansionSpeed;
   if (civ.resources.materials < cost) return;
   civ.resources.materials -= cost;
@@ -75,33 +345,54 @@ function thinkExpansion(civ, mods, devExpansion) {
   civ.stats.cellsTaken++;
 }
 
-// ─────────────────────────── 战和决策 ───────────────────────────
+// ─────────────────────────── 战术：战和决策（Q 表） ───────────────────────────
+function warObsCode(relPowBucket, relScore, fatigue, atWar) {
+  const rel = relScore <= -20 ? 0 : relScore >= 25 ? 2 : 1;
+  const fat = fatigue >= 55 ? 2 : fatigue >= 25 ? 1 : 0;
+  const pw = U.clamp(relPowBucket, 0, 3);
+  return pw * 18 + rel * 6 + fat * 2 + (atWar ? 1 : 0);
+}
+
 function thinkWarPeace(civ, mods) {
   const wars = warsOf(civ.id);
+  const ai = civ.ai;
   const myS = civStrength(civ);
+  const strat = strategyOf(civ);
 
-  // 求和判断
+  // 1) 现有战争：逐条评估（学习上一步的结果）
   for (const w of wars) {
     const enemy = state.civsMap.get(w.enemy);
     if (!enemy || enemy.isDeleted) continue;
-    const fatigued = civ.military.fatigue > CONFIG.warFatigue.thresholdHigh;
-    const losing = (w.rel.a === civ.id ? w.rel.warScoreB - w.rel.warScoreA : w.rel.warScoreA - w.rel.warScoreB) > 6;
-    const enemyS = civStrength(enemy);
-    if ((fatigued || losing || civ.economy.stability < 0.25) && rng.chance(0.3)) {
-      const winning = !losing;
-      makePeace(civ.id, w.enemy, winning ? 'reparation' : null);
+    const r = w.rel;
+    const myLead = (r.a === civ.id ? r.warScoreA - r.warScoreB : r.warScoreB - r.warScoreA);
+    const pwB = myS / Math.max(1, civStrength(enemy)) >= 1.4 ? 3 : myS / Math.max(1, civStrength(enemy)) >= 1.1 ? 2 : myS / Math.max(1, civStrength(enemy)) >= 0.75 ? 1 : 0;
+    const s = warObsCode(pwB, r.score, civ.military.fatigue, 1);
+    // 奖励：战争得分变化 + 战果 − 疲劳损耗
+    const lastWS = ai.warBase?.[w.enemy];
+    if (lastWS !== undefined) {
+      const rw = (myLead - lastWS) * 0.05 + ((civ.stats.battlesWon - (ai.warBase?.won || 0)) - (civ.stats.battlesLost - (ai.warBase?.lost || 0))) * 0.05 - civ.military.fatigue * 0.004;
+      qUpdate(warQ, ai.warLast?.s ?? s, ai.warLast?.a ?? 0, U.clamp(rw, -1, 1), s, 3);
+    }
+    const a = epsGreedy(warQ, s, 3, 0.10);
+    ai.warLast = { s, a };
+    ai.warBase = ai.warBase || {};
+    ai.warBase[w.enemy] = myLead;
+    ai.warBase.won = civ.stats.battlesWon; ai.warBase.lost = civ.stats.battlesLost;
+
+    if (a === 2) { // 缓和 → 求和（优势方索要赔款）
+      makePeace(civ.id, w.enemy, myLead > 3 ? 'reparation' : null);
       return;
     }
+    // 升级/维持：交战中继续由 militaryTick 执行进攻
   }
 
-  // 宣战判断
-  if (wars.length >= 2) return; // 两线作战谨慎
-  if (civ.overlord) return;
-  if (civ.military.fatigue > 45) return;
-  const aggression = (mods.aggression || 1) * (state.dynamic.militaryResponse);
-  if (!rng.chance(0.22 * Math.min(2, aggression))) return;
+  // 2) 无战争（或征伐策略）：评估是否对新目标宣战
+  if (wars.length >= 2) return;            // 硬约束：避免两线作战
+  if (civ.overlord) return;                 // 硬约束：附庸不主动开战
+  if (civ.military.fatigue > 45) return;    // 硬约束：疲劳过高不启新战
 
-  let target = null, bestScore = 0;
+  // 硬约束排除：盟友 / 互不侵犯对象
+  const candidates = [];
   for (const o of state.civs) {
     if (o.id === civ.id || o.isDeleted) continue;
     const r = relOf(civ.id, o.id);
@@ -111,24 +402,79 @@ function thinkWarPeace(civ, mods) {
       const overlord = state.civsMap.get(o.overlord);
       if (overlord && hasTreaty(civ.id, o.overlord, 'alliance')) continue;
     }
-    const ratio = civ.military.power / Math.max(1, o.military.power);
-    if (ratio < 1.12) continue;
-    let score = (60 - r.score) * 0.02 + (ratio - 1.12) * 0.8 + aggression * 0.25;
-    if (civ.racePolicy[o.race] === 'exterminate') score += 0.5;
-    if (o.overlord) score -= 0.3;
-    if (civ.race === 'calamity') score += 0.2;
-    if (civ.race === 'end') score -= 0.5;
-    if (score > bestScore) { bestScore = score; target = o; }
+    candidates.push({ o, r });
   }
-  if (target && bestScore > 0.85) {
+  if (!candidates.length) return;
+
+  let target = null, targetS = -1, targetA = 0, bestVal = -Infinity;
+  for (const { o, r } of candidates) {
+    const ratio = myS / Math.max(1, civStrength(o));
+    if (ratio < 0.9) continue;              // 硬约束：不主动进攻明显强于己者
+    const pwB = ratio >= 1.6 ? 3 : ratio >= 1.15 ? 2 : ratio >= 0.9 ? 1 : 0;
+    const s = warObsCode(pwB, r.score, civ.military.fatigue, 0);
+    const a = epsGreedy(warQ, s, 3, 0.10);
+    let val = warQ[s * 3 + a];
+    // 目标偏好（启发式，不进 Q 表）
+    val += (r.score < 0 ? 0.15 : 0) + (civ.racePolicy[o.race] === 'exterminate' ? 0.2 : 0);
+    if (strat.key === 'WAR') val += 0.35;
+    if (civ.race === 'calamity') val += 0.15;
+    if (civ.race === 'end') val -= 0.25;
+    if (o.overlord) val -= 0.3;
+    if (val > bestVal && a === 1) { bestVal = val; target = o; targetS = s; targetA = a; }
+  }
+  if (target) {
     const reasons = ['疆土之争', '宿怨爆发', '资源争夺', '霸权争夺', '种族仇恨'];
     declareWar(civ.id, target.id, rng.pick(reasons));
+    ai.warLast = { s: targetS, a: targetA };
+    ai.warBase = { [target.id]: 0, won: civ.stats.battlesWon, lost: civ.stats.battlesLost };
   }
 }
 
-// ─────────────────────────── 条约决策 ───────────────────────────
+// ─────────────────────────── 战术：政策组合（Q 表） ───────────────────────────
+function thinkPolicies(civ, mods) {
+  if (state.gameTime - (civ.ai.lastPolicyShift || 0) < 40) return;
+  const P = civ.policies;
+  const atWar = isAtWar(civ);
+  const famine = civ.resources.food < civ.population * 0.5;
+
+  const stab = civ.economy.stability >= 0.62 ? 2 : civ.economy.stability >= 0.34 ? 1 : 0;
+  const hap = civ.economy.happiness >= 0.6 ? 2 : civ.economy.happiness >= 0.35 ? 1 : 0;
+  const s = (atWar ? 1 : 0) * 18 + (famine ? 1 : 0) * 9 + stab * 3 + hap;
+
+  const a = epsGreedy(policyQ, s, 4, 0.12);
+  const preset = POLICY_PRESETS[a];
+  // 战术偏好：征伐倾向战时动员（非 Q 逻辑直接给出合理先验）
+  const strat = strategyOf(civ);
+  const want = { military: preset.military, research: preset.research, tax: preset.tax };
+  if (strat.key === 'WAR') { want.military = Math.max(want.military, 0.55); want.tax = Math.max(want.tax, 0.42); }
+  if (strat.key === 'DEVELOP') { want.research = Math.max(want.research, 0.5); }
+  if (strat.key === 'CONSOLIDATE') { want.tax = Math.min(want.tax, 0.22); }
+
+  let changed = false;
+  for (const k of ['military', 'research', 'tax']) {
+    if (Math.abs(P[k] - want[k]) > 0.1) { P[k] += Math.sign(want[k] - P[k]) * 0.06; changed = true; }
+  }
+  if (changed) civ.ai.lastPolicyShift = state.gameTime;
+  P.military = U.clamp(P.military, 0.1, 0.8);
+  P.research = U.clamp(P.research, 0.1, 0.7);
+  P.tax = U.clamp(P.tax, 0.08, 0.55);
+
+  // 政策学习：以稳定+民心变化为回报
+  const ai = civ.ai;
+  if (ai.polLast) {
+    const r = U.clamp(((civ.economy.stability - (ai.polBase?.stab ?? civ.economy.stability)) +
+      (civ.economy.happiness - (ai.polBase?.hap ?? civ.economy.happiness))) * 2, -1, 1);
+    qUpdate(policyQ, ai.polLast.s, ai.polLast.a, r, s, 4);
+  }
+  ai.polLast = { s, a };
+  ai.polBase = { stab: civ.economy.stability, hap: civ.economy.happiness };
+}
+
+// ─────────────────────────── 战术：条约（策略门控） ───────────────────────────
 function thinkTreaties(civ, mods) {
-  if (state.gameTime - civ.ai.lastTreatyTry < 50) return;
+  const strat = strategyOf(civ);
+  if (strat.key === 'WAR' && rng.chance(0.7)) return; // 征伐期减少条约努力
+  if (state.gameTime - (civ.ai.lastTreatyTry || 0) < 50) return;
   civ.ai.lastTreatyTry = state.gameTime;
   const myS = civStrength(civ);
   for (const o of state.civs) {
@@ -137,64 +483,47 @@ function thinkTreaties(civ, mods) {
     if (r.war) continue;
     const oS = civStrength(o);
     const fear = oS / Math.max(1, myS);
-    if (r.score > 55 && rng.chance(0.3) && !hasTreaty(civ.id, o.id, 'alliance')) { proposeTreaty(civ.id, o.id, 'alliance'); return; }
-    if (r.score > 32 && rng.chance(0.3)) {
-      const type = rng.pick(['tech_share', 'cultural_exchange', 'economic_union']);
+    const eager = strat.key === 'DEVELOP' || strat.key === 'CONSOLIDATE' ? 1.4 : 1;
+    if (r.score > 55 && rng.chance(0.3 * eager) && !hasTreaty(civ.id, o.id, 'alliance')) { proposeTreaty(civ.id, o.id, 'alliance'); return; }
+    if (r.score > 32 && rng.chance(0.3 * eager)) {
+      const pool = strat.key === 'DEVELOP' ? ['tech_share', 'cultural_exchange', 'economic_union'] : ['tech_share', 'cultural_exchange', 'economic_union'];
+      const type = rng.pick(pool);
       if (!hasTreaty(civ.id, o.id, type)) { proposeTreaty(civ.id, o.id, type); return; }
     }
     if (fear > 1.8 && r.score > -20 && rng.chance(0.25) && !hasTreaty(civ.id, o.id, 'non_aggression')) {
       proposeTreaty(civ.id, o.id, 'non_aggression'); return;
     }
-    if (myS > oS * 3 && r.score > 10 && rng.chance(0.12) && !o.overlord) {
+    if (myS > oS * 3 && r.score > 10 && rng.chance(0.12 * eager) && !o.overlord) {
       proposeTreaty(civ.id, o.id, 'vassal'); return;
     }
   }
 }
 
-// ─────────────────────────── 殖民 ───────────────────────────
+// ─────────────────────────── 战术：殖民（策略调制） ───────────────────────────
 function thinkColony(civ, mods) {
   const CC = CONFIG.colonyConfig;
   if (civ.colonyCooldown > 0 || civ.colonies.length >= CONFIG.maxColoniesPerCiv) return;
   if (civ.territory.length < CC.minTerritory) return;
   if (civStrength(civ) < CC.minStrength) return;
-  const chance = raceTraits(civ.race).colonyChance * 4 * (mods.adaptability || 1) * state.dynamic.expansion;
+  const strat = strategyOf(civ);
+  const mul = strat.key === 'COLONIZE' ? 2.4 : strat.key === 'EXPAND' ? 1.2 : 0.5;
+  const chance = raceTraits(civ.race).colonyChance * 4 * mul * (mods.adaptability || 1) * state.dynamic.expansion;
   if (rng.chance(Math.min(0.5, chance))) foundColony(civ);
 }
 
-// ─────────────────────────── 政策 ───────────────────────────
-function thinkPolicies(civ, mods) {
-  if (state.gameTime - civ.ai.lastPolicyShift < 40) return;
-  const P = civ.policies;
-  const atWar = warsOf(civ.id).length > 0;
-  const famine = civ.resources.food < civ.population * 0.5;
-  let changed = false;
-  const want = {
-    military: atWar ? 0.6 : 0.3,
-    research: (civ.economy.stability > 0.55 && !famine) ? 0.45 : 0.2,
-    tax: famine ? 0.15 : (atWar ? 0.45 : (civ.economy.stability < 0.4 ? 0.15 : 0.3)),
-  };
-  for (const k of ['military', 'research', 'tax']) {
-    if (Math.abs(P[k] - want[k]) > 0.12) {
-      P[k] += Math.sign(want[k] - P[k]) * 0.06;
-      changed = true;
-    }
-  }
-  if (changed) civ.ai.lastPolicyShift = state.gameTime;
-  P.military = U.clamp(P.military, 0.1, 0.8);
-  P.research = U.clamp(P.research, 0.1, 0.7);
-  P.tax = U.clamp(P.tax, 0.08, 0.55);
-}
-
-// ─────────────────────────── 改革 ───────────────────────────
+// ─────────────────────────── 改革（策略调制） ───────────────────────────
 function thinkReform(civ) {
-  if (state.gameTime - civ.ai.lastReformTry < 80) return;
+  if (state.gameTime - (civ.ai.lastReformTry || 0) < 80) return;
   civ.ai.lastReformTry = state.gameTime;
-  if (civ.cohesion > 0.62 && civ.resources.materials > 240 && civ.resources.energy > 140 && civ.economy.stability > 0.55) {
+  const strat = strategyOf(civ);
+  const eager = strat.key === 'DEVELOP' || strat.key === 'CONSOLIDATE';
+  const threshold = eager ? 0.58 : 0.68;
+  if (civ.cohesion > threshold && civ.resources.materials > 240 && civ.resources.energy > 140 && civ.economy.stability > (eager ? 0.5 : 0.6)) {
     applyReform(civ);
   }
 }
 
-// ─────────────────────────── 种族政策 ───────────────────────────
+// ─────────────────────────── 种族政策（风味保留） ───────────────────────────
 function thinkRacePolicy(civ, mods) {
   const aggression = mods.aggression || 1;
   for (const o of state.civs) {
@@ -212,4 +541,49 @@ function thinkRacePolicy(civ, mods) {
       addEvent(`${civ.name} 对${CONFIG.raceNames[o.race]}转向【${labels[next]}】政策`, '#c8a2c8', 'civ');
     }
   }
+}
+
+// ═══════════════════════════ Q 表持久化（存档） ═══════════════════════════
+export function aiBrainSerialize() {
+  const enc = (arr) => {
+    // 裸 Float32 → base64（每值 4 字节小端）
+    const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+    let bin = '';
+    const CH = 0x8000;
+    for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+    return btoa(bin);
+  };
+  return {
+    macro: { human: enc(macroQ.human), calamity: enc(macroQ.calamity), nether: enc(macroQ.nether), end: enc(macroQ.end) },
+    war: enc(warQ), policy: enc(policyQ),
+  };
+}
+
+export function aiBrainDeserialize(data) {
+  if (!data) return;
+  const dec = (b64, target) => {
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const f = new Float32Array(bytes.buffer);
+      if (f.length === target.length) target.set(f);
+    } catch (_) { /* 损坏则保留先验 */ }
+  };
+  for (const race of CONFIG.races) if (data.macro?.[race]) dec(data.macro[race], macroQ[race]);
+  if (data.war) dec(data.war, warQ);
+  if (data.policy) dec(data.policy, policyQ);
+}
+
+// 学习状态概况（调试/遥测）
+export function brainStats() {
+  const vis = (Q, nA) => {
+    let n = 0, sum = 0;
+    for (let i = 0; i < Q.length; i++) if (Q[i] !== 0) { n++; sum += Math.abs(Q[i]); }
+    return { nonzero: n, meanAbs: n ? (sum / n).toFixed(3) : '0' };
+  };
+  return {
+    macro: { human: vis(macroQ.human, 5), calamity: vis(macroQ.calamity, 5), nether: vis(macroQ.nether, 5), end: vis(macroQ.end, 5) },
+    war: vis(warQ, 3), policy: vis(policyQ, 4),
+  };
 }

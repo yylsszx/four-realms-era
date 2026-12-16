@@ -4,6 +4,7 @@
 // ═══════════════════════════════════════════════════════════
 import { CONFIG, state, U, Bus, addEvent } from './core.js';
 import { buildWorld } from './world.js';
+import { aiBrainSerialize, aiBrainDeserialize } from './ai.js';
 
 const SAVE_VERSION = 3;
 const SLOTS = 6; // 0 = 自动，1-5 手动
@@ -40,6 +41,7 @@ function serializeCiv(c) {
     colonies: c.colonies.map(col => ({ ...col })),
     overlord: c.overlord, buffs: c.buffs.map(b => ({ ...b })),
     ceHistory: c.ceHistory.slice(-30), ceAvg: c.ceAvg,
+    ai: JSON.parse(JSON.stringify(c.ai || {})),
     stats: { ...c.stats }, color: c.color,
   };
 }
@@ -85,6 +87,7 @@ export function serialize() {
     chronicle: state.chronicle.slice(-900),
     history: state.history.slice(-400),
     stats: { ...state.stats },
+    aiBrain: aiBrainSerialize(),
   };
 }
 
@@ -157,7 +160,7 @@ export function deserialize(data) {
       territory: [], territorySet: new Set(),
       borderDirty: true, centroidDirty: true, cacheDirty: true, isDeleted: false,
       _border: [], _centroid: { x: 0, y: 0 }, _mods: null, _occPenalty: 1, _avgLoyalty: 0.55,
-      ai: { warDesire: 0, lastTreatyTry: 0, lastPolicyShift: 0, lastReformTry: 0 },
+      ai: { strat: -1, stratSince: 0, lastObs: -1, lastAct: -1, base: null, warLast: null, warBase: null, polLast: null, polBase: null, lastTreatyTry: 0, lastPolicyShift: 0, lastReformTry: 0, ...(sc.ai || {}) },
       colonies: sc.colonies || [],
     };
     state.civs.push(civ);
@@ -176,6 +179,9 @@ export function deserialize(data) {
   }
   state.relations = new Map(data.relations.map(r => [r.k, { a: r.a, b: r.b, score: r.score, war: r.war, warSince: r.warSince, warScoreA: r.warScoreA, warScoreB: r.warScoreB, contact: r.contact, lastBattle: -999 }]));
   state.treaties = data.treaties || [];
+
+  // 分层决策系统：恢复 Q 表（旧档无此字段 → 保留启发式先验）
+  try { if (data.aiBrain) aiBrainDeserialize(data.aiBrain); } catch (_) { /* 保留先验 */ }
 
   Bus.emit('worldRebuilt');
   Bus.emit('selectCiv', state.selectedCivId);

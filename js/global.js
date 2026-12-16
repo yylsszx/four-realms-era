@@ -325,7 +325,7 @@ export function restoreSnapshot(snap) {
       _border: [], _centroid: { x: 0, y: 0 }, _mods: null, _occPenalty: 1,
       economy: { stability: sc.stability, happiness: sc.happiness, gdpRate: 1 },
       military: { ...sc.military },
-      ai: { warDesire: 0, lastTreatyTry: 0, lastPolicyShift: 0, lastReformTry: 0 },
+      ai: { strat: -1, stratSince: 0, lastObs: -1, lastAct: -1, base: null, warLast: null, warBase: null, polLast: null, polBase: null, lastTreatyTry: 0, lastPolicyShift: 0, lastReformTry: 0 },
       stats: { wars: 0, battlesWon: 0, battlesLost: 0, cellsTaken: 0, cellsLost: 0 },
       buffs: [],
       colonies: sc.colonies || [],

@@ -85,7 +85,8 @@ export function createCiv(opts) {
     ceHistory: [], ceAvg: 0,
     overlord: null,          // 宗主国 id（附庸条约）
     buffs: [],               // {kind, value, expires}
-    ai: { warDesire: 0, lastTreatyTry: 0, lastPolicyShift: 0, lastReformTry: 0 },
+    // 分层决策系统运行时状态（ai.js）
+    ai: { strat: -1, stratSince: 0, lastObs: -1, lastAct: -1, base: null, warLast: null, warBase: null, polLast: null, polBase: null, lastTreatyTry: 0, lastPolicyShift: 0, lastReformTry: 0 },
     stats: { wars: 0, battlesWon: 0, battlesLost: 0, cellsTaken: 0, cellsLost: 0 },
   };
 
@@ -545,13 +546,13 @@ export function findColonySpot(civ) {
   const cap = civ.capital;
   let best = -1, bestScore = -1;
   for (let tries = 0; tries < 90; tries++) {
-    const i = Math.floor(Math.random() * g.n);
+    const i = Math.floor(rng.next() * g.n);
     if (g.terrain[i] === 4 || g.owner[i] !== 0) continue;
     const d = Math.hypot(cellX(i) - cap.x, cellY(i) - cap.y);
     if (d < CONFIG.colonyConfig.minDistanceFactor || d > 70) continue;
     // 远离其他文明
     if (nearestCivDist(i) < 7) continue;
-    const score = g.fertility[i] * 2 + (d > 25 ? 0.8 : 0.3) + Math.random() * 0.5;
+    const score = g.fertility[i] * 2 + (d > 25 ? 0.8 : 0.3) + rng.range(0, 0.5);
     if (score > bestScore) { bestScore = score; best = i; }
   }
   return best;

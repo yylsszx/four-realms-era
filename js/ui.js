@@ -7,6 +7,7 @@ import { civStrength, figuresOf, isAtWar, raceTraits, collectMods } from './civs
 import { relOf, relLabel, treatiesOf, warsOf } from './diplomacy.js';
 import { hoverInfo } from './render.js';
 import { centerOnCell } from './camera.js';
+import { currentStrategy } from './ai.js';
 
 let $ = (id) => document.getElementById(id);
 const raceNames = CONFIG.raceNames, ideoNames = CONFIG.ideologyNames;
@@ -223,8 +224,10 @@ function renderOverview(civ) {
   const figs = figuresOf(civ.id);
   const memes = state.memes.filter(m => m.hosts.has(civ.id));
   const avgLoy = Math.round((civ._avgLoyalty || 0) * 100);
+  const strat = currentStrategy(civ);
   return `
     <div style="text-align:center;margin-bottom:6px"><span class="stage-indicator stage-${['gather','agri','industry','info','eco','stellar'][civ.stage]}">${stage.icon} ${stage.name}</span></div>
+    ${strat ? kv('当前国策', `<span style="color:${strat.color}">${strat.icon} ${strat.name}</span> <span class="muted small">${strat.desc}</span>`) : ''}
     ${next ? kv('时代演进', `${stageP >= 0 ? Math.round(stageP * 100) : 0}%`, '') + bar(Math.max(0, stageP)) : kv('时代演进', '已至巅峰', 'good')}
     ${kv('人口', U.fmtPop(civ.population) + ` / ${U.fmtPop(civ.popCap)}`)}
     ${kv('疆域', civ.territory.length + ' 格')}

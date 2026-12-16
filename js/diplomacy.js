@@ -151,11 +151,22 @@ export function addTreaty(aId, bId, type, forced = false) {
     case 'colony': data = cedeColony(loser, winner); break;
     case 'border': data = cedeTerritory(loser, winner, 'border'); break;
     case 'vassal': loser.overlord = winner.id; break;
-    case 'reparation': data = { amount: 40 }; break;
+    case 'reparation': {
+      // 修复：按战果决定赔款流向（战败方付款），而非隐式地由调用参数顺序决定
+      const r = relOf(aId, bId);
+      const aScore = r.a === aId ? r.warScoreA : r.warScoreB;
+      const bScore = r.b === bId ? r.warScoreA : r.warScoreB;
+      data = { amount: 40, flow: aScore < bScore ? 'a2b' : 'b2a' };
+      break;
+    }
     case 'alliance': adjustRel(aId, bId, 20); break;
     case 'non_aggression': adjustRel(aId, bId, 12); break;
     case 'tech_share': break;
-    case 'resource_aid': data = { flow: loser.id === aId ? 'a2b' : 'b2a' }; break;
+    case 'resource_aid': {
+      // 修复：援助由强国流向弱国（原实现方向随参数顺序而变）
+      data = { flow: civStrength(a) >= civStrength(b) ? 'a2b' : 'b2a' };
+      break;
+    }
     case 'cultural_exchange': adjustRel(aId, bId, 8); break;
     case 'economic_union': adjustRel(aId, bId, 15); break;
     case 'military_access': break;

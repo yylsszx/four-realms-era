@@ -10,7 +10,7 @@ import { initTools } from './tools.js';
 import { initSaveLoad, autosaveTick } from './saveload.js';
 import { civsEconomyTick, purgeDeleted, coloniesTick, figuresTick } from './civs.js';
 import { loyaltyTick, fragmentationCheck, cultureTick } from './loyalty.js';
-import { aiTick } from './ai.js';
+import { aiTick, brainStats } from './ai.js';
 import { militaryTick, occupationTick, checkAnnexations } from './military.js';
 import { diplomacyTick, updateContacts } from './diplomacy.js';
 import { pressureTick, techWaveTick, cycleTick, issueTick, memeticsTick, riftsTick, snapshotTick, randomEventsTick, dominanceTick } from './global.js';
@@ -171,7 +171,7 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 else boot();
 
 // 调试与自动化测试接口
-window.__fourRealms = { state, CONFIG, Bus, cam, worldToScreen };
+window.__fourRealms = { state, CONFIG, Bus, cam, worldToScreen, brainStats };
 
 
 // 全局错误收集（便于排查，不阻塞）

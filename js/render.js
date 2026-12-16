@@ -275,11 +275,15 @@ export function render(dtMs) {
   const dpr = mainCanvas._dpr || 1;
 
   flushDirty();
-  cameraTransform(dpr);
 
-  // 背景
+  // 背景：必须在相机变换之前、以屏幕空间全屏清除。
+  // 否则 fillRect 会落在世界坐标系里，平移/缩放时画布边缘覆盖不到 → 旧帧残留形成残影。
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
   ctx.fillStyle = '#05070a';
   ctx.fillRect(0, 0, mainCanvas.width, mainCanvas.height);
+
+  cameraTransform(dpr);
 
   // 地形 + 领土（只绘制可见子矩形）
   ctx.imageSmoothingEnabled = cam.zoom < 2;
