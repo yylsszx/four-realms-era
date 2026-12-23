@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { runGame } from './headless.mjs';
 import { Neural } from '../js/ai_neural.js';
 
-const mj = JSON.parse(readFileSync(new URL('../models/fourrealms_policy_v2.json', import.meta.url), 'utf8'));
-const binBuf = readFileSync(new URL('../models/fourrealms_policy_v2.bin', import.meta.url));
+const mj = JSON.parse(readFileSync(new URL('../models/fourrealms_policy_v3.json', import.meta.url), 'utf8'));
+const binBuf = readFileSync(new URL('../models/fourrealms_policy_v3.bin', import.meta.url));
 
 async function probe(backend, loadModel) {
   if (loadModel && Neural.status !== 'ready') {

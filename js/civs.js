@@ -3,6 +3,8 @@
 // ═══════════════════════════════════════════════════════════
 import { CONFIG, state, U, Rng, rng, addEvent, chronicle, Bus } from './core.js';
 import { TERRAIN, RES, idx, cellX, cellY, cellCenter, setOwner, nearestCivDist, worldStats, Bus_setDirty } from './world.js';
+import { allDefensive } from './warfare.js';
+import { wonderModsFor, isGlobalWonderActive } from './wonders.js';
 
 // ─────────────────────────── 命名 ───────────────────────────
 const NAME_POOLS = {
@@ -83,7 +85,7 @@ export function createCiv(opts) {
     policies: { tax: 0.3, research: 0.35, military: 0.35 },
     racePolicy: { human: 'coexist', calamity: 'coexist', nether: 'coexist', end: 'coexist' },
     forcedAssimilation: false,
-    reforms: 0, goldenAge: 0,
+    reforms: 0, goldenAge: 0, darkAge: 0,
     colonies: [], colonyCooldown: CONFIG.colonyConfig.cooldown,
     ceHistory: [], ceAvg: 0,
     overlord: null,          // 宗主国 id（附庸条约）
@@ -208,6 +210,14 @@ export function collectMods(civ) {
     else if (b.kind === 'tech') m.techRate += b.value;
     else if (b.kind === 'expand') m.growth += b.value;
   }
+  // 黑暗时代（v4）：长夜之下百业调敝
+  if ((civ.darkAge || 0) > 60) {
+    m.economy *= 0.85; m.growth *= 0.88; m.culture *= 0.9;
+  }
+  // 黄金时代加成
+  if (civ.goldenAge > 60) { m.economy += 0.12; m.culture += 0.1; }
+  // 伟业奇观（v4）：已建成的伟业给予永久加成
+  wonderModsFor(civ, m);
   // 战争疲劳惩罚
   const fatigue = civ.military.fatigue;
   if (fatigue > CONFIG.warFatigue.thresholdHigh) { m.military *= (1 - (fatigue - CONFIG.warFatigue.thresholdHigh) / 160); }
@@ -384,8 +394,9 @@ export function civsEconomyTick() {
     civ.military.power += (milTarget - civ.military.power) * 0.012;
     civ.military.power = Math.max(2, civ.military.power);
     civ.military.morale = U.clamp(civ.military.morale + 0.01 * ((civ.economy.happiness - 0.5) + (war ? -0.12 : 0.06)) * mods.morale, 0.15, 1);
-    // 疲劳衰减
-    civ.military.fatigue = Math.max(0, civ.military.fatigue - CONFIG.warFatigue.decayPerTurn);
+    // 疲劳衰减（战略防御全守势 → 恢复加成）
+    const defBonus = allDefensive(civ.id) ? 0.6 : 0;
+    civ.military.fatigue = Math.max(0, civ.military.fatigue - CONFIG.warFatigue.decayPerTurn - defBonus);
 
     // ── 黄金时代累积 ──
     if (civ.economy.stability >= 0.78 && civ.economy.happiness >= 0.6 && !war) {
@@ -396,6 +407,18 @@ export function civsEconomyTick() {
         addEvent(`${civ.name} 迎来百年黄金时代`, '#d4a843', 'civ', true);
       }
     } else civ.goldenAge = Math.max(0, civ.goldenAge - 2);
+
+    // ── 黑暗时代累积（v4）：长治久乱、民心涣散 → 国运沉入长夜 ──
+    if (civ.economy.stability < 0.32 && civ.economy.happiness < 0.4) {
+      civ.darkAge++;
+      if (civ.darkAge === 120) {
+        chronicle(`「${civ.name}」坠入黑暗时代`, '#7a5a3a', 'disaster');
+        addEvent(`${civ.name} 坠入黑暗时代：百业凋敝、人心惶惶`, '#a8743c', 'disaster', true);
+      }
+    } else if (civ.darkAge > 0) {
+      if (civ.darkAge >= 120 && civ.darkAge - 2 < 120) addEvent(`${civ.name} 的漫漫长夜终于破晓`, '#d4a843', 'civ', true);
+      civ.darkAge = Math.max(0, civ.darkAge - 2);
+    }
 
     // ── CE 熵贡献（30 回合移动平均 —— 历史惯性；人口项饱和） ──
     const industry = (pMat + pEnergy) / Math.max(0.1, eco);
@@ -496,7 +519,10 @@ export function computeCarryingCapacity() {
   const c = CONFIG.globalPressure;
   let techSum = 0, reformSum = 0;
   for (const civ of state.civs) { techSum += civ.tech; reformSum += civ.reforms; }
-  return c.carryingCapacityBase + techSum * c.carryingCapacityPerTech + reformSum * c.carryingCapacityPerReform;
+  let cap = c.carryingCapacityBase + techSum * c.carryingCapacityPerTech + reformSum * c.carryingCapacityPerReform;
+  // 世界树（伟业全局效果）：四界承载上限提升
+  if (isGlobalWonderActive('worldtree')) cap *= 1.12;
+  return cap;
 }
 
 // ─────────────────────────── 伟人系统 ───────────────────────────
@@ -534,8 +560,10 @@ export function figuresTick() {
       continue;
     }
   }
-  // 自然降临
-  if (state.figures.length < CONFIG.performance.maxFigures && rng.chance(CONFIG.figures.spawnBaseChance * state.mods.eventFrequency * state.civs.length)) {
+  // 自然降临（万象书库：伟人降临倍增）
+  let figChance = CONFIG.figures.spawnBaseChance * state.mods.eventFrequency * state.civs.length;
+  if (isGlobalWonderActive('library')) figChance *= 2;
+  if (state.figures.length < CONFIG.performance.maxFigures && rng.chance(figChance)) {
     const civ = rng.pick(state.civs.filter(c => !c.isDeleted));
     if (civ && rng.chance(0.35 + Math.min(0.4, civ.wisdom / 260))) spawnFigure(civ.id);
   }

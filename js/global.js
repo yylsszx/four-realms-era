@@ -6,6 +6,7 @@ import { CONFIG, state, U, rng, addEvent, chronicle, Bus, Rng } from './core.js'
 import { cellX, cellY, worldStats, Bus_setDirty } from './world.js';
 import { computeCarryingCapacity, civStrength, spawnFigure } from './civs.js';
 import { makePeace } from './diplomacy.js';
+import { isGlobalWonderActive } from './wonders.js';
 import { spawnEffect } from './render.js';
 
 const GP = CONFIG.globalPressure;
@@ -193,12 +194,14 @@ export function memeticsTick() {
       birthMeme(civ);
     }
   }
+  // 虚空之门（伟业全局效果）：思潮毒力涌动
+  const gateBoost = isGlobalWonderActive('gate') ? 1.5 : 1;
   // 传播与变异
   for (let k = state.memes.length - 1; k >= 0; k--) {
     const meme = state.memes[k];
     if (state.gameTime - meme.born > 1400 && meme.hosts.size <= 1) { state.memes.splice(k, 1); continue; }
     // 变异
-    if (rng.chance(CONFIG.memetics.baseMutationRate * 5)) {
+    if (rng.chance(CONFIG.memetics.baseMutationRate * 5 * gateBoost)) {
       meme.virulence = U.clamp(meme.virulence + rng.range(-0.08, 0.1), 0.08, 0.75);
     }
     // 感染：接壤或贸易的文明

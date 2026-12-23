@@ -47,6 +47,7 @@ function updateCellLoyalty(civ, i) {
     (occ === 1 ? 0.9 : occ === 2 ? 0.4 : 0)
   );
   if (civ.goldenAge > 60) delta += 0.004;
+  if ((civ.darkAge || 0) > 60) delta -= 0.003;   // 黑暗时代：离心离德
   g.loyalty[i] = U.clamp(g.loyalty[i] + delta, 0.05, 0.97);
 }
 

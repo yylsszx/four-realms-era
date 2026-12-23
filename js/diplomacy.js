@@ -4,6 +4,8 @@
 import { CONFIG, state, U, rng, addEvent, chronicle, Bus } from './core.js';
 import { setOwner, cellX, cellY, T_WATER } from './world.js';
 import { civStrength } from './civs.js';
+import { WAR_DOCTRINES, WAR_GOALS, pickDoctrineHeuristic, pickWarGoal, negotiatePeaceTerms, enforcePeaceTerms, warGoalOf } from './warfare.js';
+import { isGlobalWonderActive } from './wonders.js';
 
 const relKey = (a, b) => a < b ? a + '_' + b : b + '_' + a;
 
@@ -16,6 +18,7 @@ export function relOf(aId, bId) {
       a: Math.min(aId, bId), b: Math.max(aId, bId),
       score: 0, war: false, warSince: null, lastBattle: -999,
       warScoreA: 0, warScoreB: 0, contact: false,
+      docA: -1, docB: -1, goal: null, goalBy: null, docASince: 0, docBSince: 0,
     };
     state.relations.set(key, r);
   }
@@ -48,7 +51,7 @@ export function hasTreaty(aId, bId, type) {
 export function treatiesOf(civId) { return state.treaties.filter(t => t.a === civId || t.b === civId); }
 
 // ─────────────────────────── 战争状态 ───────────────────────────
-export function declareWar(aId, bId, reason = '') {
+export function declareWar(aId, bId, reason = '', opts = {}) {
   const a = state.civsMap.get(aId), b = state.civsMap.get(bId);
   if (!a || !b || a.isDeleted || b.isDeleted) return false;
   const r = relOf(aId, bId);
@@ -64,10 +67,17 @@ export function declareWar(aId, bId, reason = '') {
   r.war = true; r.warSince = state.gameTime;
   r.warScoreA = 0; r.warScoreB = 0;
   r.score = U.clamp(r.score - 40, -100, 100);
+  // ── 战争学说与目标初始化（v4）──
+  r.docA = (opts.doctrine >= 0 && opts.doctrine < WAR_DOCTRINES.length) ? opts.doctrine : pickDoctrineHeuristic(a, b);
+  r.docB = pickDoctrineHeuristic(b, a);
+  r.goal = opts.goal && WAR_GOALS[opts.goal] ? opts.goal : pickWarGoal(a, b);
+  r.goalBy = aId;
+  r.docASince = r.docBSince = state.gameTime;
   a.stats.wars++; state.stats.wars++;
   state.globalPressure = Math.min(CONFIG.globalPressure.maxPressure, state.globalPressure + CONFIG.globalPressure.conflictEntropyPerWar * 0.4);
-  addEvent(`⚔ ${a.name} 向 ${b.name} 宣战${reason ? '（' + reason + '）' : ''}`, '#e05252', 'war', true);
-  chronicle(`${a.name} 向 ${b.name} 宣战`, '#e05252', 'war');
+  const goal = WAR_GOALS[r.goal];
+  addEvent(`⚔ ${a.name} 向 ${b.name} 宣战（${goal.name}）——「${reason ? reason + '」' : ''}${WAR_DOCTRINES[r.docA].name}起兵`, '#e05252', 'war', true);
+  chronicle(`${a.name} 向 ${b.name} 宣战（${goal.name}）`, '#e05252', 'war');
   Bus.emit('war', { a: aId, b: bId });
   // 盟友参战
   for (const t of [...state.treaties]) {
@@ -94,17 +104,24 @@ export function makePeace(aId, bId, terms = null) {
   const r = relOf(aId, bId);
   if (!r.war) return false;
   const a = state.civsMap.get(aId), b = state.civsMap.get(bId);
+  // ── 和约谈判（v4）：'auto' 依战果自动拟定条款（先谈判再清字段）；'reparation' 强制赔款；null 白平 ──
+  let peaceTerms = null;
+  if (terms === 'auto') peaceTerms = negotiatePeaceTerms(aId, bId);
   r.war = false;
   r.score = U.clamp(r.score + 25, -100, 100);
   const duration = r.warSince ? state.gameTime - r.warSince : 0;
   r.warSince = null;
+  r.docA = -1; r.docB = -1; r.goal = null; r.goalBy = null;
   if (a) a.military.fatigue = Math.max(0, a.military.fatigue - 30);
   if (b) b.military.fatigue = Math.max(0, b.military.fatigue - 30);
   addEvent(`🕊 ${a?.name || '?'} 与 ${b?.name || '?'} 罢兵休战（历时${duration}回合）`, '#52b788', 'war', true);
   chronicle(`${a?.name} 与 ${b?.name} 达成和平`, '#52b788', 'war');
   state.causality.points = Math.min(CONFIG.causality.maxPoints, state.causality.points + CONFIG.causality.pointsPerPeaceResolution);
-  // 附加条款
-  if (terms === 'reparation' && a && b) addTreaty(aId, bId, 'reparation', true);
+  if (terms === 'auto') {
+    enforcePeaceTerms(peaceTerms);
+  } else if (terms === 'reparation' && a && b) {
+    addTreaty(aId, bId, 'reparation', true);
+  }
   Bus.emit('peace', { a: aId, b: bId });
   return true;
 }
@@ -366,6 +383,8 @@ export function rebuildTradeRoutes() {
     const a = state.civsMap.get(r.a), b = state.civsMap.get(r.b);
     if (strength <= 0 || !a || !b) continue;
     const tradeM = (a._mods?.trade || 1) * (b._mods?.trade || 1);
+    // 世界灯塔（伟业全局效果）：四界商路皆受其惠
+    if (isGlobalWonderActive('beacon')) strength += 0.25;
     strength = U.clamp(strength * tradeM, 0, 1.5);
     if (strength > 0.05) state.tradeRoutes.push({ a: r.a, b: r.b, strength });
   }

@@ -5,6 +5,8 @@ import { CONFIG, state, U, Bus, addEvent } from './core.js';
 import { TERRAIN, RES, RES_INFO, cellX, cellY, worldStats } from './world.js';
 import { civStrength, figuresOf, isAtWar, raceTraits, collectMods } from './civs.js';
 import { relOf, relLabel, treatiesOf, warsOf } from './diplomacy.js';
+import { WAR_DOCTRINES, WAR_GOALS, doctrineOf, warGoalOf } from './warfare.js';
+import { WONDER_DEFS, wondersOf } from './wonders.js';
 import { hoverInfo } from './render.js';
 import { centerOnCell } from './camera.js';
 import { currentStrategy } from './ai.js';
@@ -34,9 +36,12 @@ export function initUI() {
     syncSelectionUI();
   });
 
-  // UI 收纳
+  // UI 收纳（按钮在 uiPanel 之外常驻——隐藏面板后仍可点击唤回）
   $('toggleUI').addEventListener('click', () => {
-    $('uiPanel').classList.toggle('hidden');
+    const panel = $('uiPanel');
+    panel.classList.toggle('hidden');
+    $('toggleUI').classList.toggle('collapsed', panel.classList.contains('hidden'));
+    $('toggleUI').title = panel.classList.contains('hidden') ? '展开情报面板（H 键）' : '收纳情报面板（H 键）';
   });
 
   Bus.on('selectCiv', (id) => { syncSelectionUI(); });
@@ -228,6 +233,7 @@ const TAB_RENDER = {
   development: renderDevelopment,
   government: renderGovernment,
   military: renderMilitary,
+  wonders: renderWonders,
   economy: renderEconomy,
   colonies: renderColonies,
   treaties: renderTreaties,
@@ -283,12 +289,36 @@ function renderOverview(civ) {
     ${kv('凝聚力', Math.round(civ.cohesion * 100) + '%')}${bar(civ.cohesion, 'gold')}
     ${kv('民心', Math.round(civ.economy.happiness * 100) + '%')}${bar(civ.economy.happiness)}
     ${kv('文化', Math.round(civ.culture * 100) + '%')}${bar(Math.min(1, civ.culture))}
-    ${kv('交战状态', wars.length ? `与 ${wars.map(w => U.esc(state.civsMap.get(w.enemy)?.name || '?')).join('、')} 交战中` : '和平', wars.length ? 'bad' : 'good')}
+    ${kv('交战状态', wars.length ? `与 ${wars.map(w => { const doc = WAR_DOCTRINES[doctrineOf(civ.id, w.rel)]; return U.esc(state.civsMap.get(w.enemy)?.name || '?') + (doc ? `（${doc.icon}${doc.name}）` : ''); }).join('、')} 交战中` : '和平', wars.length ? 'bad' : 'good')}
+    ${kv('当前学说', currentDoctrineText(civ))}
+    ${kv('伟业工程', wonderSummary(civ))}
     ${civ.overlord ? kv('宗主', civLink(civ.overlord, state.civsMap.get(civ.overlord)?.name || '?', '#aa80ff')) : ''}
     ${figs.length ? kv('在世伟人', figs.map(f => `<span style="color:${f.color}">${f.typeName}·${U.esc(f.name)}</span>`).join('、')) : ''}
     ${memes.length ? kv('流行思潮', memes.map(m => `<span style="color:${m.color}">${U.esc(m.name)}</span>`).join('、')) : ''}
     ${civ.goldenAge > 0 ? kv('黄金时代', `${civ.goldenAge} 回`, 'good') : ''}
+    ${(civ.darkAge || 0) > 60 ? kv('黑暗时代', `${civ.darkAge} 回`, 'bad') : ''}
     ${kv('战功', `胜 ${civ.stats.battlesWon} / 负 ${civ.stats.battlesLost}`)}`;
+}
+
+// 当前交战学说一览（概览用）
+function currentDoctrineText(civ) {
+  const wars = warsOf(civ.id);
+  if (!wars.length) return '—';
+  return wars.map(w => {
+    const d = WAR_DOCTRINES[doctrineOf(civ.id, w.rel)];
+    const e = state.civsMap.get(w.enemy);
+    return d ? `<span style="color:${d.color}">${d.icon}${d.name}</span> 对${U.esc(e?.name || '?')}` : '—';
+  }).join(' · ');
+}
+// 伟业工程概要（概览用）
+function wonderSummary(civ) {
+  const mine = wondersOf(civ.id);
+  if (!mine.length) return '—';
+  return mine.map(w => {
+    const def = WONDER_DEFS[w.key];
+    if (!def) return '';
+    return w.done ? `<span style="color:${def.color}">${def.icon}${def.name}（已落成）</span>` : `<span style="color:${def.color}">${def.icon}${def.name} ${Math.round(w.progress / w.need * 100)}%</span>`;
+  }).join(' · ');
 }
 
 // ── 外交 ──
@@ -377,6 +407,7 @@ function renderGovernment(civ) {
     ${kv('政体', ideoNames[civ.ideology])}
     ${kv('改革', civ.reforms + ' 次')}
     ${kv('黄金时代', civ.goldenAge > 0 ? `${civ.goldenAge} 回` : '—', civ.goldenAge > 0 ? 'good' : '')}
+    ${kv('黑暗时代', (civ.darkAge || 0) > 0 ? `${civ.darkAge} 回${(civ.darkAge || 0) >= 120 ? '（长夜中）' : ''}` : '—', (civ.darkAge || 0) > 60 ? 'bad' : '')}
     <div class="small muted" style="margin-top:6px">${ideoNames[civ.ideology]}将影响领袖更替方式与国势。</div>`;
 }
 
@@ -396,14 +427,64 @@ function renderMilitary(civ) {
       if (!e) return '';
       const my = w.rel.a === civ.id ? w.rel.warScoreA : w.rel.warScoreB;
       const their = w.rel.a === civ.id ? w.rel.warScoreB : w.rel.warScoreA;
+      const myDoc = WAR_DOCTRINES[doctrineOf(civ.id, w.rel)] || null;
+      const theirDoc = WAR_DOCTRINES[doctrineOf(w.enemy, w.rel)] || null;
+      const goal = WAR_GOALS[warGoalOf(w.rel)];
+      const warAge = w.rel.warSince != null ? state.gameTime - w.rel.warSince : 0;
+      const initiator = w.rel.goalBy === civ.id;
       return `<div class="faction-item war">
         <div style="display:flex;justify-content:space-between">${civLink(e.id, e.name, e.color)}${locBtn(e.id)}</div>
-        <div class="small">战果 ${my} : ${their} · 敌军军力 ${Math.round(e.military.power)} · 敌方疲劳 ${Math.round(e.military.fatigue)}</div>
+        <div class="small">战果 ${my} : ${their} · 敌军军力 ${Math.round(e.military.power)} · 敌方疲劳 ${Math.round(e.military.fatigue)} · 历时 ${warAge} 回</div>
+        <div style="margin:4px 0 2px" class="doc-line">
+          <span class="doc-chip" style="${myDoc ? `border-color:${myDoc.color};color:${myDoc.color}` : ''}">${myDoc ? myDoc.icon + ' ' + myDoc.name : '未定学说'}</span>
+          <span class="small muted">对</span>
+          <span class="doc-chip" style="${theirDoc ? `border-color:${theirDoc.color};color:${theirDoc.color}` : ''}">${theirDoc ? theirDoc.icon + ' ' + theirDoc.name : '未定学说'}</span>
+        </div>
+        <div class="small">${goal.icon} ${initiator ? '我方' : '敌方'}发起·${goal.name} —— ${goal.desc}</div>
+        ${myDoc ? `<div class="small muted">${myDoc.desc}</div>` : ''}
       </div>`;
     }).join('') || '<div class="empty-hint">四海升平，无有战事</div>'}
     <div style="margin-top:8px" class="small muted">— 战绩 —</div>
     ${kv('胜/负', civ.stats.battlesWon + ' / ' + civ.stats.battlesLost)}
-    ${kv('拓土/失土', civ.stats.cellsTaken + ' / ' + civ.stats.cellsLost)}`;
+    ${kv('拓土/失土', civ.stats.cellsTaken + ' / ' + civ.stats.cellsLost)}
+    ${kv('宣战次数', civ.stats.wars)}
+    <div class="small muted" style="margin-top:6px">学说由决策 AI 依战局选换：军力与战果领先时倾向闪击/围攻；劣势转守御或游击。和约条款依战争目标与战果自动拟定。</div>`;
+}
+
+// ── 伟业（v4）──
+function renderWonders(civ) {
+  const mine = wondersOf(civ.id);
+  const all = state.wonders || [];
+  const mineHtml = mine.length ? mine.map(w => wonderBox(w, civ.id)).join('') : `<div class="empty-hint">尚无在建或已成的伟业。内政/守成型国策的文明更积极兴工。</div>`;
+  const others = all.filter(w => w.owner !== civ.id);
+  const othersHtml = others.length ? others.map(w => wonderBox(w, civ.id)).join('') : '';
+  return `
+    <div class="small muted" style="margin-bottom:4px">四界伟业 —— 举国兴建、先成者得之的传世工程。</div>
+    <div style="margin-top:2px" class="small muted">— 本国工程 —</div>
+    ${mineHtml}
+    ${others.length ? `<div style="margin-top:8px" class="small muted">— 四界工程 —</div>${othersHtml}` : ''}
+    ${kv('世界已落成', (state.stats.wonders || 0) + ' / 7 座', (state.stats.wonders || 0) > 0 ? 'good' : '')}
+    <div class="small muted" style="margin-top:6px">伟业在建时工地画进度弧；战乱与动荡拖慢工期，工地被占则停摆。国灭则工程荒废、奇观崩塌。</div>`;
+}
+function wonderBox(w, viewerId) {
+  const def = WONDER_DEFS[w.key];
+  if (!def) return '';
+  const owner = state.civsMap.get(w.owner);
+  const p = U.clamp(w.progress / w.need, 0, 1);
+  const effectText = Object.entries(def.mods || {}).map(([k, v]) => {
+    const names = { economy: '经济', trade: '贸易', culture: '文化', assimilation: '同化', stability: '稳定', growth: '生长', military: '军力', defense: '守备', morale: '士气', techRate: '科研', recovery: '恢复力' };
+    return `${names[k] || k} +${Math.round(v * 100)}%`;
+  }).join(' · ');
+  return `<div class="wonder-item ${w.done ? 'done' : ''}">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <b style="color:${def.color}">${def.icon} ${def.name}</b>
+      <span class="badge" style="color:${def.color};border-color:${def.color}">${w.done ? '已落成' : Math.round(p * 100) + '%'}</span>
+    </div>
+    <div class="small" style="margin:2px 0">${owner ? civLink(owner.id, owner.name, owner.color) : '？'} ${w.stalled && !w.done ? '<span style="color:#e0a052">（工地失陷·停摆）</span>' : ''}</div>
+    ${w.done ? '' : bar(p, 'gold')}
+    <div class="small muted">${def.desc}</div>
+    ${effectText ? `<div class="small">${effectText}</div>` : ''}
+  </div>`;
 }
 
 // ── 经济 ──

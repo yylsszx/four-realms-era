@@ -7,6 +7,7 @@ import { CONFIG, state, U, Bus, rng } from './core.js';
 import { TERRAIN, RES, RES_INFO, T_WATER, cellX, cellY, setDirtySink } from './world.js';
 import { centroid, borderCells } from './civs.js';
 import { cam, screenToCell, worldToScreen, centerOnCell } from './camera.js';
+import { WONDER_DEFS } from './wonders.js';
 
 let mainCanvas, ctx, miniCanvas, mctx;
 let terrainLayer, tctx;     // 静态地形
@@ -15,6 +16,15 @@ const dirtySet = new Set();
 const effects = [];
 let now = 0;
 let hoverCellIdx = -1;
+// 战争前线对（"a:b" Set）：宣战/停战时刷新，bakeCell 据此描红边
+let warPairs = new Set();
+function refreshWarPairs() {
+  warPairs = new Set();
+  for (const [, r] of state.relations) {
+    if (r.war) warPairs.add(Math.min(r.a, r.b) + '_' + Math.max(r.a, r.b));
+  }
+}
+function warPairKey(a, b) { return Math.min(a, b) + '_' + Math.max(a, b); }
 
 // ─────────────────────────── 初始化 ───────────────────────────
 export function initRender(canvas, minimap) {
@@ -28,6 +38,7 @@ export function initRender(canvas, minimap) {
   lctx = territoryLayer.getContext('2d');
   bakeTerrain();
   markAllDirty();
+  refreshWarPairs();          // 前线对初始化（读档含战争时也能正确描线）
   setDirtySink(markDirty);          // world.js 领土变更 → 脏格
   autoEffects();
   resize();
@@ -248,10 +259,11 @@ function bakeCell(i) {
   // 边界：暗底勾线 + 亮色主线（经典制图双线式，任何底色上都清晰）
   const o = owner;
   const edges = [];
-  if (x === 0 || g.owner[i - 1] !== o) edges.push([px, py, px, py + cs]);
-  if (x === g.cols - 1 || g.owner[i + 1] !== o) edges.push([px + cs, py, px + cs, py + cs]);
-  if (y === 0 || g.owner[i - g.cols] !== o) edges.push([px, py, px + cs, py]);
-  if (y === g.rows - 1 || g.owner[i + g.cols] !== o) edges.push([px, py + cs, px + cs, py + cs]);
+  const frontEdges = [];   // 与交战国的接触边（前线）
+  if (x === 0 || g.owner[i - 1] !== o) { edges.push([px, py, px, py + cs]); if (isFront(i - 1, o, x > 0)) frontEdges.push([px, py, px, py + cs]); }
+  if (x === g.cols - 1 || g.owner[i + 1] !== o) { edges.push([px + cs, py, px + cs, py + cs]); if (isFront(i + 1, o, x < g.cols - 1)) frontEdges.push([px + cs, py, px + cs, py + cs]); }
+  if (y === 0 || g.owner[i - g.cols] !== o) { edges.push([px, py, px + cs, py]); if (isFront(i - g.cols, o, y > 0)) frontEdges.push([px, py, px + cs, py]); }
+  if (y === g.rows - 1 || g.owner[i + g.cols] !== o) { edges.push([px, py + cs, px + cs, py + cs]); if (isFront(i + g.cols, o, y < g.rows - 1)) frontEdges.push([px, py + cs, px + cs, py + cs]); }
   if (edges.length) {
     // 外描暗线（宽）
     lctx.strokeStyle = 'rgba(8,10,14,0.60)';
@@ -266,6 +278,32 @@ function bakeCell(i) {
     for (const [x1, y1, x2, y2] of edges) { lctx.moveTo(x1, y1); lctx.lineTo(x2, y2); }
     lctx.stroke();
   }
+  // 前线标记：与交战国接壤的边 → 烬红烽线（断续长划，清晰可辨的战线感）
+  if (frontEdges.length) {
+    lctx.strokeStyle = 'rgba(232,82,82,0.95)';
+    lctx.lineWidth = 2.4;
+    lctx.beginPath();
+    for (const [x1, y1, x2, y2] of frontEdges) {
+      // 边中点两侧的长划（断续烽线，不整边实线 → 减少视觉噪音）
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      const dx = (x2 - x1), dy = (y2 - y1);
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len, uy = dy / len;
+      lctx.moveTo(mx - ux * cs * 0.46, my - uy * cs * 0.46);
+      lctx.lineTo(mx + ux * cs * 0.12, my + uy * cs * 0.12);
+      lctx.moveTo(mx + ux * cs * 0.24, my + uy * cs * 0.24);
+      lctx.lineTo(mx + ux * cs * 0.46, my + uy * cs * 0.46);
+    }
+    lctx.stroke();
+  }
+}
+
+// 该边是否为与交战国的接触边
+function isFront(ni, ownerId, inBounds) {
+  if (!inBounds) return false;
+  const no = state.grid.owner[ni];
+  if (!no || no === ownerId) return false;
+  return warPairs.has(warPairKey(ownerId, no));
 }
 
 // ─────────────────────────── 特效 ───────────────────────────
@@ -285,6 +323,14 @@ export function spawnEffect(type, cellIdx, opts = {}) {
 
 // 事件驱动的自动特效
 function autoEffects() {
+  // 战争前线：宣战/停战/世界重建 → 刷新前线对 + 全量重描（边线含前线标记）
+  function rebuildBorders() {
+    refreshWarPairs();
+    markAllDirty();
+  }
+  Bus.on('war', rebuildBorders);
+  Bus.on('peace', rebuildBorders);
+  Bus.on('worldRebuilt', rebuildBorders);
   Bus.on('civBorn', civ => spawnEffect('ripple', civ.capital.idx, { color: civ.color }));
   Bus.on('civDied', civ => { if (civ.capital) spawnEffect('ripple', civ.capital.idx, { color: '#666' }); });
   Bus.on('war', ({ a, b }) => {
@@ -347,6 +393,7 @@ export function render(dtMs) {
   drawTradeRoutes();
   drawRifts();
   drawColonies();
+  drawWonders();
   drawEffects();
   drawSelection();
   drawCapitalsAndLabels(dpr);
@@ -446,6 +493,62 @@ function drawColonies() {
       ctx.strokeStyle = `rgba(255,255,255,${pulse * 0.5})`;
       ctx.lineWidth = 0.8;
       ctx.strokeRect(cx - 4.5, cy - 4.5, 9, 9);
+    }
+  }
+}
+
+// ── 伟业工程（v4）：在建画工地进度弧，落成画大符号 + 光环 ──
+function drawWonders() {
+  const list = state.wonders;
+  if (!list || !list.length) return;
+  const cs = state.grid.cellSize;
+  for (const w of list) {
+    const def = WONDER_DEFS[w.key];
+    if (!def) continue;
+    const cx = (cellX(w.cellIdx) + 0.5) * cs, cy = (cellY(w.cellIdx) + 0.5) * cs;
+    const R = cs * 1.4;
+    // 可见性裁剪
+    const viewW = cam.vw / cam.zoom, viewH = cam.vh / cam.zoom;
+    if (cx < cam.x - viewW / 2 - R * 2 || cx > cam.x + viewW / 2 + R * 2 ||
+        cy < cam.y - viewH / 2 - R * 2 || cy > cam.y + viewH / 2 + R * 2) continue;
+
+    if (w.done) {
+      // 落成：呼吸光环 + 大符号
+      const pulse = 0.5 + 0.5 * Math.sin(now * 0.0018 + w.cellIdx);
+      const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * 2.4);
+      grad.addColorStop(0, U.rgba(def.color, 0.34 + pulse * 0.14));
+      grad.addColorStop(0.55, U.rgba(def.color, 0.12));
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 2.4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = U.rgba(def.color, 0.55 + pulse * 0.3);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 1.55, 0, Math.PI * 2); ctx.stroke();
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(Math.sin(now * 0.0004 + w.cellIdx) * 0.08);
+      ctx.font = `${Math.round(R * 1.6)}px 'PingFang SC', 'Hiragino Sans GB', serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f8f2df';
+      ctx.shadowColor = def.color; ctx.shadowBlur = 10;
+      ctx.fillText(def.icon, 0, 1);
+      ctx.restore();
+    } else {
+      // 在建：外环进度弧 + 工地底光 + 脚手架符号
+      const p = U.clamp(w.progress / w.need, 0, 1);
+      const flick = 0.4 + 0.3 * Math.sin(now * 0.006 + w.cellIdx * 3);
+      ctx.fillStyle = `rgba(212,168,67,${flick * 0.3})`;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 0.9, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(8,10,14,0.6)';
+      ctx.lineWidth = 3.4;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 1.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = def.color;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 1.2, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2); ctx.stroke();
+      ctx.font = `${Math.round(R * 1.1)}px 'PingFang SC', serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = w.stalled ? '#8a8f96' : '#e8dcbf';
+      ctx.fillText(def.icon, cx, cy);
     }
   }
 }

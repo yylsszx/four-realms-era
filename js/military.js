@@ -5,6 +5,7 @@ import { CONFIG, state, U, rng, addEvent, Bus } from './core.js';
 import { TERRAIN, setOwner, cellX, cellY } from './world.js';
 import { civStrength, borderCells, killCiv } from './civs.js';
 import { relOf, warsOf, relocateCapital, hasTreaty } from './diplomacy.js';
+import { doctrineOf, doctrineBattleMods, guerrillaAftermath, warGoalOf, DOCTRINE_IDX } from './warfare.js';
 import { spawnEffect } from './render.js';
 
 const A = CONFIG.attackSystem;
@@ -47,9 +48,21 @@ export function militaryTick() {
     const wars = warsOf(civ.id);
     if (!wars.length) continue;
     const mods = civ._mods || {};
-    const nAttacks = Math.min(budget, Math.max(1, Math.round(
-      (A.baseAttackFrequency + (mods.aggression || 1) * A.frequencyAggressionMultiplier) *
-      freq * state.mods.eventFrequency * 0.5)));
+    // 学说 × 战争目标 → 进攻频率调制（守势/惩戒性战争更少主动进攻）
+    let docFreq = 1, goalFreq = 1;
+    for (const w of wars) {
+      const di = doctrineOf(civ.id, w.rel);
+      const goal = warGoalOf(w.rel);
+      if (di === DOCTRINE_IDX.DEFENSE) docFreq = Math.min(docFreq, 0.6);
+      if (di === DOCTRINE_IDX.GUERRILLA) docFreq = Math.min(docFreq, 0.85);
+      if (goal === 'PUNISH' && w.rel.goalBy === civ.id) goalFreq = Math.min(goalFreq, 0.75);
+    }
+    const nAttacks = Math.min(budget, Math.max(
+      0,
+      Math.round(
+        (A.baseAttackFrequency + (mods.aggression || 1) * A.frequencyAggressionMultiplier) *
+        freq * state.mods.eventFrequency * 0.5 * docFreq * goalFreq)) ||
+      (docFreq * goalFreq < 0.5 ? 1 : 0));
     for (let k = 0; k < nAttacks && budget > 0; k++) {
       if (executeWarTurn(civ, wars)) budget--;
     }
@@ -100,6 +113,10 @@ function executeWarTurn(civ, wars) {
 
   let ap = attackPower(civ, mods, desperate);
   let dp = defensePower(enemy, enemyMods, target, isCapitalZone);
+  // ── 学说修正（v4）：攻防算式 / 疲劳增速 / 连锁追击 ──
+  const dm = doctrineBattleMods(civ.id, enemy.id, rel, siege);
+  ap *= dm.apMul;
+  dp *= dm.dpMul;   // 守方防御乘数（战略防御 1.35 / 游击 1.12 等）→ 直接放大守方
   if (siege) ap *= A.siegeEffectiveness + 0.6; // 围攻坚城有额外折扣
   let surprise = false, crit = false;
   if (rng.chance(A.surpriseAttackChance)) { surprise = true; dp /= (1 + TERRAIN[state.grid.terrain[target]].defense) * 0.5 + 0.7; }
@@ -116,18 +133,26 @@ function executeWarTurn(civ, wars) {
   spawnEffect('battle', target, { color: win ? civ.color : enemy.color, crit, siege });
 
   state.stats.battles++;
-  civ.military.fatigue = Math.min(CONFIG.warFatigue.maxFatigue, civ.military.fatigue + CONFIG.warFatigue.attackIncrement);
-  enemy.military.fatigue = Math.min(CONFIG.warFatigue.maxFatigue, enemy.military.fatigue + CONFIG.warFatigue.defenseIncrement);
+  // 疲劳增速：学说调制（消耗战噬敌、闪击己耗）
+  civ.military.fatigue = Math.min(CONFIG.warFatigue.maxFatigue, civ.military.fatigue + CONFIG.warFatigue.attackIncrement * dm.attFatMul);
+  enemy.military.fatigue = Math.min(CONFIG.warFatigue.maxFatigue, enemy.military.fatigue + CONFIG.warFatigue.defenseIncrement * dm.defFatMul);
+  // 消耗战：敌方士气受蚀
+  if (dm.attrition) enemy.military.morale = U.clamp(enemy.military.morale - 0.012, 0.15, 1);
 
   if (win) {
     setOwner(target, civ.id);
     state.grid.occPhase[target] = 1;
-    state.grid.occTimer[target] = 22;
+    // 围攻学说：夺地消化快（军管期短）
+    state.grid.occTimer[target] = dm.siege ? 12 : 22;
     civ.military.power = Math.max(2, civ.military.power * (1 - 0.012));
     enemy.military.power = Math.max(2, enemy.military.power * (1 - 0.03));
     if (rel.a === civ.id) rel.warScoreA++; else rel.warScoreB++;
     civ.stats.battlesWon++; civ.stats.cellsTaken++;
     enemy.stats.cellsLost++;
+    // 游击战：占领余波（敌境忠诚/稳定受蚀）
+    if (dm.guerrilla) guerrillaAftermath(enemy, target);
+    // 围攻学说：攻打京畿附带稳定打击
+    if (dm.siege && siege) enemy.economy.stability = U.clamp(enemy.economy.stability - 0.008, 0.02, 1);
     if (target === eCap) {
       // 攻陷首都
       addEvent(`⚑ ${civ.name} 攻陷 ${enemy.name} 的首都！`, '#ff5555', 'war', true);
@@ -139,11 +164,11 @@ function executeWarTurn(civ, wars) {
     }
     // 闪电战：高机动连续占领（仅在战果领先时发动，避免战局随机暴走）
     const myLead = (rel.a === civ.id ? rel.warScoreA - rel.warScoreB : rel.warScoreB - rel.warScoreA);
-    if (myLead >= 3 && rng.chance(A.blitzkriegEffectiveness * 0.45 * raceMobility(civ))) {
+    if (myLead >= 3 && rng.chance(A.blitzkriegEffectiveness * 0.45 * dm.blitzMul * raceMobility(civ))) {
       const t2 = pickTargetCell(civ, enemy);
       if (t2 >= 0) {
         setOwner(t2, civ.id);
-        state.grid.occPhase[t2] = 1; state.grid.occTimer[t2] = 22;
+        state.grid.occPhase[t2] = 1; state.grid.occTimer[t2] = dm.siege ? 12 : 22;
         spawnEffect('battle', t2, { color: civ.color, crit: false, siege: false });
       }
     }
@@ -166,11 +191,12 @@ function executeWarTurn(civ, wars) {
 function raceMobility(civ) { return (CONFIG.raceTraits[civ.race] || {}).mobility || 1; }
 function manhattan(a, b) { return Math.abs(cellX(a) - cellX(b)) + Math.abs(cellY(a) - cellY(b)); }
 
-// 挑选攻击格：与己方接壤的敌格，优先防务薄弱/价值高
+// 挑选攻击格：与己方接壤的敌格，优先防务薄弱/价值高（学说调制目标偏好）
 function pickTargetCell(civ, enemy) {
   const g = state.grid;
   const myBorder = borderCells(civ);
   if (!myBorder.length) return -1;
+  const doc = doctrineOf(civ.id, relOf(civ.id, enemy.id));
   const candidates = [];
   for (const i of myBorder) {
     const cx = cellX(i), cy = cellY(i);
@@ -179,7 +205,14 @@ function pickTargetCell(civ, enemy) {
       if (nx < 0 || ny < 0 || nx >= g.cols || ny >= g.rows) continue;
       const ni = ny * g.cols + nx;
       if (g.owner[ni] === enemy.id) {
-        const value = g.fertility[ni] * 0.5 + (ni === enemy.capital.idx ? 3 : 0) + rng.range(0, 0.8);
+        let value = g.fertility[ni] * 0.5 + (ni === enemy.capital.idx ? 3 : 0) + rng.range(0, 0.8);
+        // 围攻学说：京畿要地优先（逼近敌都）
+        if (doc === 2) {
+          const dc = Math.abs(cellX(ni) - enemy.capital.x) + Math.abs(cellY(ni) - enemy.capital.y);
+          if (dc <= 3) value += 2.2; else value += Math.max(0, 1.2 - dc * 0.18);
+        }
+        // 游击战：优先敌境不稳之地（动摇省份，蚕食而入）
+        if (doc === 4 && g.loyalty[ni] < 0.35) value += 1.6;
         candidates.push({ i: ni, value });
       }
     }

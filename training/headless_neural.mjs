@@ -13,8 +13,8 @@ const TURNS = +arg('turns', 3000);
 const BACKEND = arg('backend', 'neural');
 
 // ── 1. 加载模型（含 JS↔PyTorch 奇偶自检） ──
-const mj = JSON.parse(readFileSync(new URL('../models/fourrealms_policy_v2.json', import.meta.url), 'utf8'));
-const binBuf = readFileSync(new URL('../models/fourrealms_policy_v2.bin', import.meta.url));
+const mj = JSON.parse(readFileSync(new URL('../models/fourrealms_policy_v3.json', import.meta.url), 'utf8'));
+const binBuf = readFileSync(new URL('../models/fourrealms_policy_v3.bin', import.meta.url));
 const status = Neural.loadFromBuffer(mj, binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength));
 if (status !== 'ready') {
   console.error('✗ 模型加载失败：', Neural.failReason);

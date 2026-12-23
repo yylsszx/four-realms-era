@@ -81,6 +81,7 @@
         <div class="tab" data-tab="development">发展</div>
         <div class="tab" data-tab="government">中央政府</div>
         <div class="tab" data-tab="military">军事</div>
+        <div class="tab" data-tab="wonders">伟业</div>
         <div class="tab" data-tab="economy">经济</div>
         <div class="tab" data-tab="colonies">殖民地</div>
         <div class="tab" data-tab="treaties">条约</div>
@@ -98,6 +99,7 @@
       <div class="tab-content" id="developmentTab"><div id="developmentDetails"></div></div>
       <div class="tab-content" id="governmentTab"><div id="governmentDetails"></div></div>
       <div class="tab-content" id="militaryTab"><div id="militaryDetails"></div></div>
+      <div class="tab-content" id="wondersTab"><div id="wondersDetails"></div></div>
       <div class="tab-content" id="economyTab"><div id="economyDetails"></div></div>
       <div class="tab-content" id="coloniesTab"><div id="coloniesDetails"></div></div>
       <div class="tab-content" id="treatiesTab"><div id="treatiesDetails"></div></div>
@@ -115,8 +117,10 @@
       <div class="panel-header">四界经纪事<span id="eventCount"></span></div>
       <div id="eventEntries"></div>
     </div>
-    <button id="toggleUI">≡</button>
   </div>
+
+  <!-- UI 收纳按钮（独立于 uiPanel 之外，常驻可点：隐藏面板后仍可唤回） -->
+  <button id="toggleUI" title="收纳/展开情报面板（H 键）">☰</button>
 
   <!-- 左下：时间与全局控制 -->
   <div id="speedControls">
@@ -156,7 +160,9 @@
       <button id="proposeTreatyBtn">提议条约</button><button id="triggerGenocideBtn">种族大屠杀</button>
       <button id="toggleAssimilationBtn">切换强制同化</button><button id="spawnFigureBtn">天降伟人</button>
       <button id="triggerWaveBtn">引发技术浪潮</button><button id="triggerIssueBtn">召开全球议题</button>
-      <button id="endAllWarsBtn">天下止戈</button><button id="paradoxPurgeBtn">净化悖论裂隙(10✦)</button>
+      <button id="endAllWarsBtn">天下止戈</button><button id="forcePeaceTermsBtn">强制和谈(需双方交战)</button>
+      <button id="startWonderBtn">天启伟业</button><button id="boostWonderBtn">催化伟业(8✦)</button>
+      <button id="paradoxPurgeBtn">净化悖论裂隙(10✦)</button>
       <button id="causalityRevertBtn">因果回溯(5✦)</button><button id="causalityEraseBtn">历史重构(30✦)</button>
       <button id="causalityReformBtn">制度改革(10✦)</button><button id="causalityTechBtn">技术加速(8✦)</button>
     </div>

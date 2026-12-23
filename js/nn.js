@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════════════════
-// nn.js — 神经网络推理运行时 v2（零依赖，PyTorch → ONNX 等价前向）
+// nn.js — 神经网络推理运行时 v3（零依赖，PyTorch → ONNX 等价前向）
 //
-// 实现与 training/model.py (CivPolicyNet v2) 逐算子一致的前向传播：
+// 实现与 training/model.py (CivPolicyNet v3) 逐算子一致的前向传播：
 //   Linear / SiLU / LayerNorm(ε=1e-5) / 多头自注意力(6×16, 遮蔽=-1e9)
 //   / softmax / sigmoid —— 数值策略与 PyTorch CPU 对齐。
 //
@@ -15,7 +15,7 @@
 
 export const NN_ARCH = {
   dModel: 96, nHeads: 6, nLayers: 3, dFF: 224, encHid: 160,
-  selfDim: 48, pairDim: 19, globalDim: 10, maxOthers: 7, nStrategies: 5,
+  selfDim: 48, pairDim: 20, globalDim: 11, maxOthers: 7, nStrategies: 5, nDoctrines: 5,
   lnEps: 1e-5,
 };
 
@@ -188,12 +188,13 @@ export class Net {
 
   /**
    * 前向推理（batch=1）
-   * @param selfF   Float32Array(37)
-   * @param othersF Float32Array(7×14) 行主序
+   * @param selfF   Float32Array(48)
+   * @param othersF Float32Array(7×20) 行主序
    * @param maskF   Float32Array(7) 1=有效邻邦
-   * @param globalF Float32Array(8)
+   * @param globalF Float32Array(11)
    * @param macroAct int  已选宏观动作（自回归条件；-1 = 零向量）
-   * @returns {macro:Float32Array(5), war:Float32Array(21), policy:Float32Array(4), expand:number}
+   * @returns {macro:Float32Array(5), war:Float32Array(21), doctrine:Float32Array(35),
+   *           policy:Float32Array(4), expand:number}
    */
   forward(selfF, othersF, maskF, globalF, macroAct = -1) {
     const { D, N } = this, tokens = this.tokens;
@@ -227,20 +228,24 @@ export class Net {
       for (let i = 0; i < D; i++) ctx[i] = selfTok[i] + emb[macroAct * D + i];
     } else ctx.set(selfTok);
 
-    // 战和头：[ctx ⊕ slot_i] → 3，7 槽平铺 21
+    // 战和头 / 学说头：[ctx ⊕ slot_i] → 3 / 5，7 槽平铺 21 / 35
     const war = this.warOut || (this.warOut = new Float32Array(NN_ARCH.maxOthers * 3));
+    const doctrine = this.docOut || (this.docOut = new Float32Array(NN_ARCH.maxOthers * NN_ARCH.nDoctrines));
     const warIn = this.warIn || (this.warIn = new Float32Array(2 * D));
     const wSlot = this.warSlot || (this.warSlot = new Float32Array(3));
+    const dSlot = this.docSlot || (this.docSlot = new Float32Array(NN_ARCH.nDoctrines));
     for (let i = 0; i < NN_ARCH.maxOthers; i++) {
       warIn.set(ctx, 0);
       warIn.set(tokens.subarray((1 + i) * D, (1 + i) * D + D), D);
       this._head('head_war', warIn, 2 * D, 96, 3, wSlot);
       war.set(wSlot, i * 3);
+      this._head('head_doctrine', warIn, 2 * D, 96, NN_ARCH.nDoctrines, dSlot);
+      doctrine.set(dSlot, i * NN_ARCH.nDoctrines);
     }
 
     const policy = this._head('head_policy', ctx, D, 64, 4);
     const expandLogit = this._head('head_expand', ctx, D, 64, 1);
-    return { macro, war, policy, expand: sigmoid(expandLogit[0]) };
+    return { macro, war, doctrine, policy, expand: sigmoid(expandLogit[0]) };
   }
 }
 
@@ -258,6 +263,6 @@ Net.REQUIRED = (function () {
       `${p}.ffn.0.weight`, `${p}.ffn.0.bias`, `${p}.ffn.2.weight`, `${p}.ffn.2.bias`);
   }
   names.push('ln_f.weight', 'ln_f.bias');
-  addMLP('head_macro'); addMLP('head_war'); addMLP('head_policy'); addMLP('head_expand');
+  addMLP('head_macro'); addMLP('head_war'); addMLP('head_doctrine'); addMLP('head_policy'); addMLP('head_expand');
   return names;
 })();

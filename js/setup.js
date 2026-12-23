@@ -179,6 +179,7 @@ export function resetState() {
   state.causality = { points: 12, snapshots: [], rifts: [], lastSnap: 0 };
   state.memes = [];
   state.figures = [];
+  state.wonders = [];           // 伟业工程（v4）
   state.wave = { index: -1, timer: CONFIG.techWaveConfig.waveInterval, active: false };
   state.cycle = { phase: 'prosperity', timer: 0, bubble: 0 };
   state.issue = null;
@@ -191,7 +192,7 @@ export function resetState() {
   state.lastApocalypse = -9999;
   state.dominant = { civId: null, boost: 1.0, lastCheck: 0 };
   state.selectedCivId = null;
-  state.stats = { born: 0, dead: 0, wars: 0, treaties: 0, battles: 0, fragmented: 0, figures: 0 };
+  state.stats = { born: 0, dead: 0, wars: 0, treaties: 0, battles: 0, fragmented: 0, figures: 0, wonders: 0 };
   state.lastAutosave = 0;
   state.toastQueue.length = 0;
   state.tradeRoutes = [];

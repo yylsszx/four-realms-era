@@ -3,10 +3,11 @@
 // ═══════════════════════════════════════════════════════════
 import { CONFIG, state, U, rng, addEvent, chronicle, Bus, defaultDynamic } from './core.js';
 import { createCiv, killCiv, spawnFigure, foundColony, applyReform, civStrength, borderCells } from './civs.js';
-import { addTreaty, makePeace } from './diplomacy.js';
+import { addTreaty, makePeace, relOf } from './diplomacy.js';
 import { borderRebellion } from './loyalty.js';
 import { causalityAction, triggerWave, triggerIssue } from './global.js';
 import { randomEmptyCell, setOwner, nearestCivDist, cellX, cellY } from './world.js';
+import { startWonder, boostWonders, pickWonderFor } from './wonders.js';
 import { AI, AI_BACKEND_NAMES } from './ai.js';
 import { Neural } from './ai_neural.js';
 
@@ -217,6 +218,33 @@ function initDevTools() {
       if (r.war) { makePeace(r.a, r.b); n++; }
     }
     addEvent(n ? `天机阁敕令止戈，${n} 场战争平息` : '四海本无战事', '#52b788', 'gold', true);
+  });
+
+  // ── v4：强制和谈（带条款） / 天启伟业 / 催化伟业 ──
+  $('forcePeaceTermsBtn').addEventListener('click', () => {
+    const a = targetA(), b = targetB();
+    if (!a || !b) { addEvent('请先选定目标文明 A 与 B', '#888', 'civ'); return; }
+    const r = relOf(a.id, b.id);
+    if (!r.war) { addEvent(`${a.name} 与 ${b.name} 并未交战`, '#888', 'civ'); return; }
+    makePeace(a.id, b.id, 'auto');
+  });
+  $('startWonderBtn').addEventListener('click', () => {
+    const civ = targetA();
+    if (!civ) return;
+    if ((state.wonders || []).some(w => w.owner === civ.id)) { addEvent(`${civ.name} 已有伟业在身`, '#888', 'civ'); return; }
+    const def = pickWonderFor(civ);
+    const w = def ? startWonder(civ, def.key, { force: true }) : null;
+    if (!w) addEvent(`${civ.name} 暂无适宜启动的伟业（名额被占或时代不足）`, '#888', 'civ');
+  });
+  $('boostWonderBtn').addEventListener('click', () => {
+    if (state.causality.points < 8) { addEvent('因果点不足（需 8✦）', '#888', 'civ'); return; }
+    const civ = targetA();
+    if (!civ) return;
+    const n = boostWonders(civ, 90);
+    if (n > 0) {
+      state.causality.points -= 8;
+      addEvent(`天机阁神力灌注：${civ.name} 的 ${n} 项伟业工程突飞猛进`, '#d4a843', 'gold', true);
+    } else addEvent(`${civ.name} 没有在建的伟业`, '#888', 'civ');
   });
   $('paradoxPurgeBtn').addEventListener('click', () => causalityAction('purge'));
   $('causalityRevertBtn').addEventListener('click', () => causalityAction('revert'));

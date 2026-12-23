@@ -2,7 +2,7 @@
 // ai_neural.js — 神经决策后端适配器（PyTorch → 浏览器）
 //
 // 职责：
-//   1. 加载 models/fourrealms_policy_v2.{json,bin}（PyTorch 训练产物）
+//   1. 加载 models/fourrealms_policy_v3.{json,bin}（PyTorch 训练产物）
 //   2. 加载即自检：用 manifest 内置测试向量做 JS↔PyTorch 数值一致性校验，
 //      最大偏差 > 2e-3 即拒绝启用（绝不带病上线）；
 //   3. 校验特征维度与 js/ai_features.js 一致；
@@ -13,14 +13,15 @@
 // ═══════════════════════════════════════════════════════════
 import { Net, NN_ARCH } from './nn.js';
 import { state } from './core.js';
-import { buildObs, SELF_DIM, PAIR_DIM, GLOBAL_DIM, MAX_OTHERS, N_STRATEGIES, SPEC_VERSION } from './ai_features.js';
+import { buildObs, SELF_DIM, PAIR_DIM, GLOBAL_DIM, MAX_OTHERS, N_STRATEGIES, N_DOCTRINES, SPEC_VERSION } from './ai_features.js';
 
-const MODEL_BASE = 'models/fourrealms_policy_v2';
+const MODEL_BASE = 'models/fourrealms_policy_v3';
 const PARITY_TOL = 2e-3;
 
-// 决策概率：一次前向 → 四个动作头的分布
+// 决策概率：一次前向 → 五个动作头的分布
 //   macroP  [5]  宏观国策
 //   warP    [7][3] 每邻邦槽位的 战和动作（维持/升级/缓和）
+//   doctrineP [7][5] 每邻邦槽位的 战争学说（v3；v2 模型无此头 → undefined）
 //   policyP [4]  政策取向
 //   expandP number 扩张门概率
 //   slotIds [7]  槽位对应的文明 id（-1 = 空）
@@ -94,6 +95,7 @@ export const Neural = {
       const cmp = (got, want) => { for (let i = 0; i < got.length; i++) maxDiff = Math.max(maxDiff, Math.abs(got[i] - want[i])); };
       cmp(out.macro, v.expect.macro);
       cmp(out.war, v.expect.war);
+      if (v.expect.doctrine && out.doctrine) cmp(out.doctrine, v.expect.doctrine);
       cmp(out.policy, v.expect.policy);
       maxDiff = Math.max(maxDiff, Math.abs(out.expand - v.expect.expand));
     }
@@ -121,6 +123,11 @@ export const Neural = {
         slotIds: obs.ids.slice(0, MAX_OTHERS).concat(new Array(MAX_OTHERS).fill(0)).slice(0, MAX_OTHERS),
       };
       for (let i = 0; i < MAX_OTHERS; i++) res.warP.push(softmax(Array.from(out2.war.subarray(i * 3, i * 3 + 3)), 1.0));
+      // v3 模型的学说头：[7][5]（v2 模型无此输出 → res.doctrineP 不存在 → doctrineSlot 返回 null）
+      if (out2.doctrine) {
+        res.doctrineP = [];
+        for (let i = 0; i < MAX_OTHERS; i++) res.doctrineP.push(softmax(Array.from(out2.doctrine.subarray(i * N_DOCTRINES, i * N_DOCTRINES + N_DOCTRINES)), 1.0));
+      }
       this._memo = { key, res };
       return res;
     } catch (e) {
@@ -134,6 +141,13 @@ export const Neural = {
     if (!res) return null;
     const i = res.slotIds.indexOf(civId);
     return i >= 0 ? res.warP[i] : null;
+  },
+
+  // 取某邻邦的战争学说概率槽（v3 模型；v2 模型无 doctrine 头 → null → 调用方回落 Q 表）
+  doctrineSlot(res, civId) {
+    if (!res || !res.doctrineP) return null;
+    const i = res.slotIds.indexOf(civId);
+    return i >= 0 ? res.doctrineP[i] : null;
   },
 };
 

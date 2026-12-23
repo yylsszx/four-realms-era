@@ -6,16 +6,17 @@ train.py — 行为克隆 + 优势加权精化（PyTorch）
 教师 = 无头对局里的 Q 表决策器（collect.mjs 采集）；学生 = CivPolicyNet。
 
 损失：
-  · macro  —— 优势加权交叉熵（权重 = exp((R−R̄)/β)，R = 折扣回报流，
-              让 BC 从"模仿每一步"升级为"模仿成功的那几步"，β = std(R)）
-  · war    —— 槽0 交叉熵（类别权重逆频率，防多数类塌缩）
-  · policy —— 交叉熵（类别权重）
-  · expand —— BCEWithLogits
+  · macro    —— 优势加权交叉熵（权重 = exp((R−R̄)/β)，R = 折扣回报流，
+                让 BC 从"模仿每一步"升级为"模仿成功的那几步"，β = std(R)）
+  · war      —— 槽0 交叉熵（类别权重逆频率，防多数类塌缩）
+  · doctrine —— 槽0 交叉熵（类别权重；v3 新增：战争学说头）
+  · policy   —— 交叉熵（类别权重）
+  · expand   —— BCEWithLogits
 
-自回归监督：war/policy/expand 头以教师宏观动作为条件（macro_emb 输入），
+自回归监督：war/doctrine/policy/expand 头以教师宏观动作为条件（macro_emb 输入），
 与推理时序（宏观先行 → 条件化下层）一致。
 
-用法：python3 train.py [--data training/data/episodes.jsonl] [--epochs 40]
+用法：python3 train.py [--data training/data/episodes.jsonl] [--epochs 8]
 产出：training/checkpoints/best.pt + metrics.json
 """
 import argparse
@@ -49,7 +50,7 @@ def load_dataset(path):
                     rows.append(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-    kinds = [r for r in rows if r.get('kind') in ('macro', 'war', 'policy', 'expand')]
+    kinds = [r for r in rows if r.get('kind') in ('macro', 'war', 'doctrine', 'policy', 'expand')]
     N = len(kinds)
     self_f = np.zeros((N, SELF_DIM), dtype=np.float32)
     others_f = np.zeros((N, MAX_OTHERS, PAIR_DIM), dtype=np.float32)
@@ -58,8 +59,8 @@ def load_dataset(path):
     label = np.full(N, -1, dtype=np.int64)          # expand 也用 int（0/1）；宏观 = 防抖前原始选择
     macro_act = np.zeros(N, dtype=np.int64)          # 自回归条件：决策时生效的宏观国策
     ret = np.full(N, np.nan, dtype=np.float32)      # 宏观回报
-    kind_idx = np.zeros(N, dtype=np.int64)          # 0=macro 1=war 2=policy 3=expand
-    kind_map = {'macro': 0, 'war': 1, 'policy': 2, 'expand': 3}
+    kind_idx = np.zeros(N, dtype=np.int64)          # 0=macro 1=war 2=policy 3=expand 4=doctrine
+    kind_map = {'macro': 0, 'war': 1, 'policy': 2, 'expand': 3, 'doctrine': 4}
 
     for i, r in enumerate(kinds):
         self_f[i] = r['self']
@@ -99,15 +100,19 @@ def main():
     self_f, others_f, mask_f, global_f, label, ret, kind_idx, macro_act = load_dataset(args.data)
     N = self_f.shape[0]
     print(f'数据集: {N} 条样本（macro={int((kind_idx==0).sum())} war={int((kind_idx==1).sum())} '
-          f'policy={int((kind_idx==2).sum())} expand={int((kind_idx==3).sum())}）')
+          f'policy={int((kind_idx==2).sum())} expand={int((kind_idx==3).sum())} doctrine={int((kind_idx==4).sum())}）')
 
     # 类别分布报告 + 类别权重
     w_macro = class_weights(label[kind_idx == 0], 5)
     w_war = class_weights(label[kind_idx == 1], 3)
     w_policy = class_weights(label[kind_idx == 2], 4)
-    print('类别分布 macro:', torch.bincount(label[kind_idx == 0], minlength=5).tolist(), flush=True)
-    print('类别分布 war  :', torch.bincount(label[kind_idx == 1], minlength=3).tolist(), flush=True)
+    has_doctrine = (kind_idx == 4).any()
+    w_doctrine = class_weights(label[kind_idx == 4], 5) if has_doctrine else None
+    print('类别分布 macro :', torch.bincount(label[kind_idx == 0], minlength=5).tolist(), flush=True)
+    print('类别分布 war   :', torch.bincount(label[kind_idx == 1], minlength=3).tolist(), flush=True)
     print('类别分布 policy:', torch.bincount(label[kind_idx == 2], minlength=4).tolist(), flush=True)
+    if has_doctrine:
+        print('类别分布 doctr :', torch.bincount(label[kind_idx == 4], minlength=5).tolist(), flush=True)
     print('expand fired  :', round(label[kind_idx == 3].float().mean().item(), 3), flush=True)
 
     # 优势权重（仅宏观）：w = exp((R − R̄)/β)，β = std(R)，裁剪 [0.25, 4]，均值归一
@@ -137,7 +142,7 @@ def main():
 
     def evaluate(net, idx):
         net.eval()
-        agree = {'macro': [], 'war': [], 'policy': [], 'expand': []}
+        agree = {'macro': [], 'war': [], 'doctrine': [], 'policy': [], 'expand': []}
         losses = []
         with torch.no_grad():
             for s in range(0, len(idx), args.batch):
@@ -145,18 +150,21 @@ def main():
                 out = net(self_f[b], others_f[b], mask_f[b], global_f[b], macro_act[b])
                 lm = F.cross_entropy(out['macro'][kind_idx[b] == 0], label[b][kind_idx[b] == 0]) if (kind_idx[b] == 0).any() else 0
                 lw = F.cross_entropy(out['war'][:, 0, :][kind_idx[b] == 1], label[b][kind_idx[b] == 1]) if (kind_idx[b] == 1).any() else 0
+                ld = F.cross_entropy(out['doctrine'][:, 0, :][kind_idx[b] == 4], label[b][kind_idx[b] == 4]) if (kind_idx[b] == 4).any() else 0
                 lp = F.cross_entropy(out['policy'][kind_idx[b] == 2], label[b][kind_idx[b] == 2]) if (kind_idx[b] == 2).any() else 0
                 le = F.binary_cross_entropy_with_logits(out['expand'].squeeze(-1)[kind_idx[b] == 3],
                                                          label[b][kind_idx[b] == 3].float()) if (kind_idx[b] == 3).any() else 0
-                cnt = torch.bincount(kind_idx[b], minlength=4).float() + 1e-9
-                losses.append((lm * cnt[0] + lw * cnt[1] + lp * cnt[2] + le * cnt[3]) / cnt.sum())
-                for k, sel in (('macro', 0), ('war', 1), ('policy', 2), ('expand', 3)):
+                cnt = torch.bincount(kind_idx[b], minlength=5).float() + 1e-9
+                losses.append((lm * cnt[0] + lw * cnt[1] + lp * cnt[2] + le * cnt[3] + ld * cnt[4]) / cnt.sum())
+                for k, sel in (('macro', 0), ('war', 1), ('policy', 2), ('expand', 3), ('doctrine', 4)):
                     m = kind_idx[b] == sel
                     if m.any():
                         if k == 'expand':
                             pred = (out['expand'].squeeze(-1)[m] > 0).long()
                         elif k == 'war':
                             pred = out['war'][:, 0, :][m].argmax(-1)
+                        elif k == 'doctrine':
+                            pred = out['doctrine'][:, 0, :][m].argmax(-1)
                         else:
                             pred = out[k][m].argmax(-1)
                         agree[k].append((pred == label[b][m]).float().mean().item())
@@ -185,6 +193,9 @@ def main():
             m = kind_idx[b] == 3
             if m.any():
                 loss = loss + F.binary_cross_entropy_with_logits(out['expand'].squeeze(-1)[m], label[b][m].float())
+            m = kind_idx[b] == 4
+            if m.any():
+                loss = loss + F.cross_entropy(out['doctrine'][:, 0, :][m], label[b][m], weight=w_doctrine)
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
@@ -195,16 +206,17 @@ def main():
         if ep % 2 == 0 or ep == args.epochs:
             val_loss, agree = evaluate(net, val_idx)
         else:
-            val_loss, agree = float('nan'), {'macro': -1, 'war': -1, 'policy': -1, 'expand': -1}
+            val_loss, agree = float('nan'), {'macro': -1, 'war': -1, 'doctrine': -1, 'policy': -1, 'expand': -1}
         marker = ''
-        score = agree['macro'] + agree['war'] + agree['policy'] + agree['expand']
+        score = sum(v for v in agree.values() if v == v)   # NaN 跳过（无该类样本）
         if score > best_val:
             best_val, patience, marker = score, 0, '  ← best'
             best_state = {k: v.detach().clone() for k, v in net.state_dict().items()}
         else:
             patience += 1
         print(f'epoch {ep:3d}  train {ep_loss / max(1, steps):.4f}  val {val_loss:.4f}  '
-              f"agree macro={agree['macro']:.3f} war={agree['war']:.3f} policy={agree['policy']:.3f} expand={agree['expand']:.3f}{marker}")
+              f"agree macro={agree['macro']:.3f} war={agree['war']:.3f} doctr={agree['doctrine']:.3f} "
+              f"policy={agree['policy']:.3f} expand={agree['expand']:.3f}{marker}")
         if patience >= 5:
             print('早停：验证集总一致率 5 个评估周期未提升', flush=True)
             break
@@ -218,7 +230,7 @@ def main():
     val_loss, agree = evaluate(net, val_idx)
     metrics = {
         'samples': N,
-        'by_kind': {k: int((kind_idx == i).sum()) for k, i in (('macro', 0), ('war', 1), ('policy', 2), ('expand', 3))},
+        'by_kind': {k: int((kind_idx == i).sum()) for k, i in (('macro', 0), ('war', 1), ('policy', 2), ('expand', 3), ('doctrine', 4))},
         'val_agreement': {k: round(v, 4) for k, v in agree.items()},
         'params': n_params(net),
         'adv_weight_beta': 'std(R)',

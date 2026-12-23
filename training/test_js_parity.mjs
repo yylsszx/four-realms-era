@@ -4,8 +4,8 @@
 import { readFileSync } from 'node:fs';
 import { Net } from '../js/nn.js';
 
-const MJ_PATH = new URL('../models/fourrealms_policy_v2.json', import.meta.url);
-const BIN_PATH = new URL('../models/fourrealms_policy_v2.bin', import.meta.url);
+const MJ_PATH = new URL('../models/fourrealms_policy_v3.json', import.meta.url);
+const BIN_PATH = new URL('../models/fourrealms_policy_v3.bin', import.meta.url);
 
 const mj = JSON.parse(readFileSync(MJ_PATH, 'utf8'));
 const binBuf = readFileSync(BIN_PATH);   // Node Buffer
@@ -24,6 +24,7 @@ for (const [i, v] of mj.testVectors.entries()) {
   const cmp = (a, b) => { for (let j = 0; j < a.length; j++) d = Math.max(d, Math.abs(a[j] - b[j])); };
   cmp(out.macro, v.expect.macro);
   cmp(out.war, v.expect.war);
+  if (v.expect.doctrine && out.doctrine) cmp(out.doctrine, v.expect.doctrine);
   cmp(out.policy, v.expect.policy);
   d = Math.max(d, Math.abs(out.expand - v.expect.expand));
   worst = Math.max(worst, d);

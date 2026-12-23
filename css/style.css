@@ -243,23 +243,32 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: rgba(21
 
 /* ── 左侧 UI 面板 ── */
 #uiPanel {
-  position: absolute; top: var(--margin); left: var(--margin); bottom: 214px;
+  position: absolute; top: calc(var(--margin) + 40px); left: var(--margin); bottom: 214px;
   width: min(420px, calc(100vw - 2 * var(--margin)));
   display: flex; flex-direction: column; gap: 10px;
   pointer-events: none; z-index: 10; font-size: 12px;
-  max-height: calc(100vh - 226px);
+  max-height: calc(100vh - 266px);
   overflow: hidden;
   transition: transform 0.3s ease;
 }
-#uiPanel.hidden { transform: translateX(calc(-100% + 36px)); }
+#uiPanel.hidden { display: none; }
 #toggleUI {
-  position: absolute; top: 0; right: -2px;
-  width: 32px; height: 32px; padding: 0;
-  pointer-events: auto; z-index: 11;
+  /* 独立于 uiPanel 之外的常驻按钮：面板隐藏后仍可点击唤回 */
+  position: absolute; top: var(--margin); left: var(--margin);
+  width: 34px; height: 34px; padding: 0;
+  pointer-events: auto; z-index: 20;
   background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: var(--radius);
-  color: var(--text-dim); font-size: 14px; cursor: pointer;
+  color: var(--text-dim); font-size: 15px; cursor: pointer;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 4px 18px rgba(0,0,0,0.5);
+  transition: color .2s ease, border-color .2s ease, transform .25s ease;
 }
-#toggleUI:hover { color: var(--text-bright); }
+#toggleUI:hover { color: var(--text-bright); border-color: var(--gold); }
+#toggleUI.collapsed {
+  color: var(--gold);
+  border-color: var(--gold);
+  transform: rotate(90deg);
+}
 
 #infoPanel, #eventLog {
   background: var(--panel-bg); border: 1px solid var(--border-color);
@@ -274,7 +283,7 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: rgba(21
 }
 @keyframes panelIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
 #infoPanel { max-height: 48vh; flex: 0 1 auto; }
-#eventLog { flex: 1 1 120px; min-height: 84px; font-size: 11px; display: flex; flex-direction: column; }
+#eventLog { flex: 1 1 170px; min-height: 150px; font-size: 11px; display: flex; flex-direction: column; }
 .panel-header {
   font-size: 13px; margin-bottom: 9px; color: var(--accent);
   border-bottom: 1px solid var(--border-color); padding-bottom: 7px;
@@ -606,3 +615,19 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: rgba(21
 .op-chip { display: inline-block; padding: 0 6px; margin: 1px 2px 1px 0; border-radius: 3px; font-size: 9.5px; font-family: var(--font-mono); border: 1px solid; }
 .op-chip.good { color: #7bd88f; border-color: rgba(123,216,143,0.25); background: rgba(82,183,136,0.06); }
 .op-chip.bad { color: #e08585; border-color: rgba(224,82,82,0.25); background: rgba(224,82,82,0.06); }
+
+/* ═══════════ v4 战争与伟业 ═══════════ */
+.doc-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.doc-chip {
+  display: inline-block; padding: 1px 8px;
+  border: 1px solid var(--border-color); border-radius: 10px;
+  font-size: 11px; line-height: 1.5; white-space: nowrap;
+  background: rgba(8,11,16,0.6);
+}
+.wonder-item {
+  border: 1px solid var(--border-color); border-left: 3px solid var(--gold, #d4a843);
+  border-radius: var(--radius); padding: 8px 10px; margin: 6px 0;
+  background: rgba(14,18,26,0.6);
+}
+.wonder-item.done { border-left-color: #7bd88f; box-shadow: 0 0 14px rgba(123,216,143,0.12); }
+.age-chip-dark { color: #a8743c; }

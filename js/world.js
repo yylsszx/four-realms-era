@@ -186,6 +186,9 @@ export function setOwner(i, civId) {
   g.occTimer[i] = old !== 0 && civId !== 0 ? 22 : 0;
   g.penetration[i] = 0; g.penTarget[i] = 0;
   Bus_setDirty(i);
+  // 邻格一并置脏：邻居的边界线/前线标记随本次易主而改变
+  const k = neighbors(i, _nb);
+  for (let d = 0; d < k; d++) Bus_setDirty(_nb[d]);
 }
 
 // 由 render.js 注入的脏标记回调（避免循环依赖）

@@ -15,6 +15,7 @@ import { Neural } from './ai_neural.js';
 import { militaryTick, occupationTick, checkAnnexations } from './military.js';
 import { diplomacyTick, updateContacts } from './diplomacy.js';
 import { pressureTick, techWaveTick, cycleTick, issueTick, memeticsTick, riftsTick, snapshotTick, randomEventsTick, dominanceTick } from './global.js';
+import { wondersTick } from './wonders.js';
 
 let $ = (id) => document.getElementById(id);
 let lastFrame = 0, acc = 0, uiAcc = 0, fpsAcc = 0, fpsCount = 0;
@@ -35,6 +36,7 @@ function doTick() {
   figuresTick();             // 伟人
 
   if (t % 2 === 0) cultureTick();            // 文化渗透
+  if (t % 5 === 0) wondersTick();            // 伟业工程（v4）
   if (t % 10 === 0) updateContacts();        // 接触探测
   if (t % 15 === 0) {                       // 分裂检查（错峰）
     for (const civ of state.civs) {
@@ -165,6 +167,7 @@ function boot() {
       case 'Equal': case 'NumpadAdd': zoomStep(1.3); break;
       case 'Minus': case 'NumpadSubtract': zoomStep(1 / 1.3); break;
       case 'KeyF': fitWorld(false); break;
+      case 'KeyH': $('toggleUI').click(); break;
     }
   });
 

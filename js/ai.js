@@ -18,6 +18,8 @@ import { CONFIG, state, U, rng, addEvent, Bus } from './core.js';
 import { TERRAIN, RES, setOwner, cellX, cellY, nearestCivDist } from './world.js';
 import { civStrength, borderCells, ensureCache, foundColony, applyReform, collectMods, raceTraits, spawnRandomCiv, isAtWar, centroid } from './civs.js';
 import { relOf, declareWar, makePeace, proposeTreaty, hasTreaty, warsOf } from './diplomacy.js';
+import { WAR_DOCTRINES, DOCTRINE_IDX, doctrineOf, setDoctrine, warGoalOf, pickWarGoal } from './warfare.js';
+import { availableWonders, startWonder, pickWonderFor } from './wonders.js';
 import { Neural } from './ai_neural.js';
 import { buildObs, updateTrendSnap } from './ai_features.js';
 
@@ -187,6 +189,16 @@ const POLICY_PRESETS = [
 const POLICY_OBS = 2 * 2 * 3 * 3;
 const policyQ = new Float32Array(POLICY_OBS * POLICY_PRESETS.length);
 
+// ── 战争学说（v4）：军力比(3) × 战分领先(3) × 疲劳(2) × 战争阶段(2) = 36 态 × 5 学说 ──
+// relPow<0.9/0.9-1.3/≥1.3；lead<-3/-3..3/>3；fat>45；开战≤90回
+function doctrineObsCode(relPowB, lead, fatigue, opening) {
+  const pw = relPowB < 0.9 ? 0 : relPowB < 1.3 ? 1 : 2;
+  const ld = lead < -3 ? 0 : lead > 3 ? 2 : 1;
+  return pw * 12 + ld * 4 + (fatigue > 45 ? 2 : 0) + (opening ? 1 : 0);
+}
+const DOCTRINE_OBS = 36;
+const doctrineQ = new Float32Array(DOCTRINE_OBS * WAR_DOCTRINES.length);
+
 // 启发式先验播种：开局即有合理行为，学习负责精化（不依赖冷启动探索）
 (function seedPriors() {
   for (let s = 0; s < OBS_SIZE; s++) {
@@ -225,6 +237,20 @@ const policyQ = new Float32Array(POLICY_OBS * POLICY_PRESETS.length);
     if (famine) policyQ[s * 4 + 1] += 0.4;
     if (!atWar && !famine && stab === 0) policyQ[s * 4 + 3] += 0.35;
     if (!atWar && !famine && stab === 2) policyQ[s * 4 + 2] += 0.25;
+  }
+  // 战争学说先验（v4）：强而领先→闪击/围攻；雄厚→消耗；弱势→守御/游击；疲劳→守
+  for (let s = 0; s < DOCTRINE_OBS; s++) {
+    const opening = s % 2, fat = ((s / 2) | 0) % 2, ld = ((s / 4) | 0) % 3, pw = (s / 12) | 0;
+    const bias = [0, 0, 0, 0, 0];
+    if (pw === 2 && ld === 2 && opening && !fat) bias[DOCTRINE_IDX.BLITZ] += 0.6;
+    if (pw === 2 && ld === 2 && !opening) { bias[DOCTRINE_IDX.SIEGE] += 0.4; bias[DOCTRINE_IDX.ATTRITION] += 0.3; }
+    if (pw === 2 && ld <= 1) bias[DOCTRINE_IDX.ATTRITION] += 0.35;
+    if (pw === 1 && ld === 2) bias[DOCTRINE_IDX.SIEGE] += 0.3;
+    if (pw === 1 && ld <= 1) bias[DOCTRINE_IDX.GUERRILLA] += 0.35;
+    if (pw === 0) { bias[DOCTRINE_IDX.DEFENSE] += 0.45; bias[DOCTRINE_IDX.GUERRILLA] += 0.25; }
+    if (ld === 0) bias[DOCTRINE_IDX.DEFENSE] += 0.3;
+    if (fat) bias[DOCTRINE_IDX.DEFENSE] += 0.3;
+    for (let a = 0; a < 5; a++) doctrineQ[s * 5 + a] = bias[a];
   }
 })();
 
@@ -335,11 +361,13 @@ export function aiTick() {
     // ── 战术层执行（各按不同节奏，避免决策抖动） ──
     thinkExpansion(civ, mods, devExpansion);
     if ((civ.id + state.gameTime) % (THINK * 5) === 0) thinkWarPeace(civ, mods);
+    if ((civ.id + state.gameTime) % (THINK * 15) === 0) thinkDoctrine(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 12) === 0) thinkTreaties(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 3) === 0) thinkColony(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 10) === 0) thinkPolicies(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 20) === 0) thinkReform(civ, mods);
     if ((civ.id + state.gameTime) % (THINK * 25) === 0) thinkRacePolicy(civ, mods);
+    if ((civ.id + state.gameTime) % (THINK * 25) === 0) thinkWonders(civ, mods);
   }
   // 新文明自然萌发
   if (state.civs.length < state.dynamic.civLimit && rng.chance(0.0035 * state.dynamic.spawnRate)) {
@@ -489,9 +517,15 @@ function thinkWarPeace(civ, mods) {
     // 遥测：交战中的战和决策（目标强制入槽 0，排列等变 → 与推理分布一致）
     if (telemetry) emitObs('war', civ, buildObs(civ, { include: [w.enemy] }), a, { target: w.enemy, atWar: 1 });
 
-    if (a === 2) { // 缓和 → 求和（优势方索要赔款）
-      makePeace(civ.id, w.enemy, myLead > 3 ? 'reparation' : null);
-      return;
+    if (a === 2) { // 缓和 → 求和（依战争目标与战果拟定和约条款）
+      const goal = warGoalOf(r);
+      const goalLead = goal === 'PUNISH' ? 6 : goal === 'VASSALIZE' ? 10 : 12;
+      const fatigued = civ.military.fatigue > 70;
+      const behind = myLead <= -8 && civ.military.fatigue > 55;   // 落败方求和（城下之盟）
+      if (myLead >= goalLead || fatigued || behind) {
+        makePeace(civ.id, w.enemy, 'auto');
+        return;
+      }
     }
     // 升级/维持：交战中继续由 militaryTick 执行进攻
   }
@@ -554,10 +588,80 @@ function thinkWarPeace(civ, mods) {
   }
   if (target) {
     const reasons = ['疆土之争', '宿怨爆发', '资源争夺', '霸权争夺', '种族仇恨'];
-    declareWar(civ.id, target.id, rng.pick(reasons));
+    // 宣战时同步拟定战争目标（v4）；学说由 declareWar 启发式初始化，首个 thinkDoctrine 再 Q 化
+    declareWar(civ.id, target.id, rng.pick(reasons), { goal: pickWarGoal(civ, target) });
     ai.warLast = { s: targetS, a: targetA };
     ai.warBase = { [target.id]: 0, won: civ.stats.battlesWon, lost: civ.stats.battlesLost };
   }
+}
+
+// ─────────────────────────── 战术：战争学说（v4，Q 表 + 神经集成） ───────────────────────────
+function thinkDoctrine(civ, mods) {
+  const wars = warsOf(civ.id);
+  if (!wars.length) return;
+  const ai = civ.ai;
+  const myS = civStrength(civ);
+  const neu = (AI.active !== 'qtable') ? Neural.decide(civ) : null;
+
+  for (const w of wars) {
+    const enemy = state.civsMap.get(w.enemy);
+    if (!enemy || enemy.isDeleted) continue;
+    const r = w.rel;
+    const cur = doctrineOf(civ.id, r);
+    const sinceKey = r.a === civ.id ? 'docASince' : 'docBSince';
+    // 刚换过策则观望（60 回合冷却，含宣战时的初始学说）
+    if (cur >= 0 && state.gameTime - (r[sinceKey] || 0) < 60) continue;
+
+    const relPow = myS / Math.max(1, civStrength(enemy));
+    const myLead = (r.a === civ.id ? r.warScoreA - r.warScoreB : r.warScoreB - r.warScoreA);
+    const warAge = r.warSince != null ? state.gameTime - r.warSince : 0;
+    const s = doctrineObsCode(relPow, myLead, civ.military.fatigue, warAge <= 90);
+
+    // 学习：上次学说决策后的战果变化
+    const last = ai.docLast?.[w.enemy];
+    if (last !== undefined) {
+      const rw = U.clamp((myLead - last.lead) * 0.04 - civ.military.fatigue * 0.003, -1, 1);
+      qUpdate(doctrineQ, last.s, last.a, rw, s, 5);
+    }
+
+    // 后端选择：学说选择（可逆、中频 → 采样）
+    let a;
+    const slotP = neu ? Neural.doctrineSlot(neu, w.enemy) : null;
+    if (slotP && AI.active === 'neural') {
+      a = sampleCdf(slotP, cur >= 0 ? cur : 0);
+    } else if (slotP && AI.active === 'hybrid') {
+      const qp = qProbs(doctrineQ, s, 5);
+      a = sampleCdf(slotP.map((p, i) => 0.5 * p + 0.5 * qp[i]), cur >= 0 ? cur : 0);
+    } else {
+      a = epsGreedy(doctrineQ, s, 5, 0.12);
+    }
+    // 种族风味偏置（Q 先验已含；此处保留轻量个性）
+    if (civ.race === 'calamity' && rng.chance(0.2)) a = DOCTRINE_IDX.BLITZ;
+    if (civ.race === 'nether' && rng.chance(0.2)) a = DOCTRINE_IDX.GUERRILLA;
+    if (civ.race === 'end' && rng.chance(0.2)) a = DOCTRINE_IDX.DEFENSE;
+
+    // 遥测：学说决策（目标强制入槽 0，与战和样本同构）
+    if (telemetry) emitObs('doctrine', civ, buildObs(civ, { include: [w.enemy] }), a, { target: w.enemy, atWar: 1 });
+    setDoctrine(civ.id, r, a);
+    ai.docLast = ai.docLast || {};
+    ai.docLast[w.enemy] = { s, a, lead: myLead };
+  }
+}
+
+// ─────────────────────────── 战术：伟业工程（v4） ───────────────────────────
+function thinkWonders(civ, mods) {
+  if (state.gameTime - (civ.ai.lastWonderTry || 0) < 100) return;
+  civ.ai.lastWonderTry = state.gameTime;
+  // 已有在建/已成的伟业不再启动
+  if ((state.wonders || []).some(w => w.owner === civ.id)) return;
+  const avail = availableWonders(civ);
+  if (!avail.length) return;
+  if (civ.territory.length < 12 || civ.economy.stability < 0.45) return;
+  if (civ.resources.materials < 260 || civ.resources.energy < 160) return;
+  const strat = strategyOf(civ);
+  const mul = { DEVELOP: 1.0, CONSOLIDATE: 1.2, EXPAND: 0.6, WAR: 0.3, COLONIZE: 0.4 }[strat.key] || 0.6;
+  const def = pickWonderFor(civ);
+  if (def && rng.chance(0.55 * mul)) startWonder(civ, def.key);
 }
 
 // ─────────────────────────── 战术：政策组合（Q 表） ───────────────────────────
@@ -696,7 +800,7 @@ export function aiBrainSerialize() {
   };
   return {
     macro: { human: enc(macroQ.human), calamity: enc(macroQ.calamity), nether: enc(macroQ.nether), end: enc(macroQ.end) },
-    war: enc(warQ), policy: enc(policyQ),
+    war: enc(warQ), policy: enc(policyQ), doctrine: enc(doctrineQ),
   };
 }
 
@@ -714,6 +818,7 @@ export function aiBrainDeserialize(data) {
   for (const race of CONFIG.races) if (data.macro?.[race]) dec(data.macro[race], macroQ[race]);
   if (data.war) dec(data.war, warQ);
   if (data.policy) dec(data.policy, policyQ);
+  if (data.doctrine) dec(data.doctrine, doctrineQ);
 }
 
 // 学习状态概况（调试/遥测）
@@ -725,6 +830,6 @@ export function brainStats() {
   };
   return {
     macro: { human: vis(macroQ.human, 5), calamity: vis(macroQ.calamity, 5), nether: vis(macroQ.nether, 5), end: vis(macroQ.end, 5) },
-    war: vis(warQ, 3), policy: vis(policyQ, 4),
+    war: vis(warQ, 3), policy: vis(policyQ, 4), doctrine: vis(doctrineQ, 5),
   };
 }

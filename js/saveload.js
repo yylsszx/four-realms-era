@@ -6,7 +6,7 @@ import { CONFIG, state, U, Bus, addEvent } from './core.js';
 import { buildWorld } from './world.js';
 import { aiBrainSerialize, aiBrainDeserialize } from './ai.js';
 
-const SAVE_VERSION = 3;
+const SAVE_VERSION = 4;
 const SLOTS = 6; // 0 = 自动，1-5 手动
 
 let $ = (id) => document.getElementById(id);
@@ -37,7 +37,7 @@ function serializeCiv(c) {
     culture: c.culture, cohesion: c.cohesion, wisdom: c.wisdom,
     leader: { ...c.leader }, policies: { ...c.policies },
     racePolicy: { ...c.racePolicy }, forcedAssimilation: c.forcedAssimilation,
-    reforms: c.reforms, goldenAge: c.goldenAge,
+    reforms: c.reforms, goldenAge: c.goldenAge, darkAge: c.darkAge || 0,
     colonies: c.colonies.map(col => ({ ...col })),
     overlord: c.overlord, buffs: c.buffs.map(b => ({ ...b })),
     ceHistory: c.ceHistory.slice(-30), ceAvg: c.ceAvg,
@@ -69,7 +69,8 @@ export function serialize() {
       penetration: b64(g.penetration), penTarget: b64(g.penTarget),
     },
     civs: state.civs.map(serializeCiv),
-    relations: [...state.relations.entries()].map(([k, r]) => ({ k, a: r.a, b: r.b, score: r.score, war: r.war, warSince: r.warSince, warScoreA: r.warScoreA, warScoreB: r.warScoreB, contact: r.contact })),
+    relations: [...state.relations.entries()].map(([k, r]) => ({ k, a: r.a, b: r.b, score: r.score, war: r.war, warSince: r.warSince, warScoreA: r.warScoreA, warScoreB: r.warScoreB, contact: r.contact, docA: r.docA ?? -1, docB: r.docB ?? -1, goal: r.goal || null, goalBy: r.goalBy || null, docASince: r.docASince || 0, docBSince: r.docBSince || 0 })),
+    wonders: (state.wonders || []).map(w => ({ ...w })),
     treaties: state.treaties.map(t => ({ ...t })),
     memes: state.memes.map(m => ({ ...m, hosts: [...m.hosts] })),
     figures: state.figures.map(f => ({ ...f })),
@@ -93,7 +94,7 @@ export function serialize() {
 
 // ─────────────────────────── 反序列化 ───────────────────────────
 export function deserialize(data) {
-  if (!data || data.version !== SAVE_VERSION) throw new Error('存档版本不兼容');
+  if (!data || (data.version !== SAVE_VERSION && data.version !== 3)) throw new Error('存档版本不兼容');
   const gd = data.grid;
   const cellSize = CONFIG.cellSize;
   const grid = {
@@ -164,7 +165,7 @@ export function deserialize(data) {
       territory: [], territorySet: new Set(),
       borderDirty: true, centroidDirty: true, cacheDirty: true, isDeleted: false,
       _border: [], _centroid: { x: 0, y: 0 }, _mods: null, _occPenalty: 1, _avgLoyalty: 0.55,
-      ai: { strat: -1, stratSince: 0, lastObs: -1, lastAct: -1, base: null, warLast: null, warBase: null, polLast: null, polBase: null, lastTreatyTry: 0, lastPolicyShift: 0, lastReformTry: 0, ...(sc.ai || {}) },
+      ai: { strat: -1, stratSince: 0, lastObs: -1, lastAct: -1, base: null, warLast: null, warBase: null, polLast: null, polBase: null, lastTreatyTry: 0, lastPolicyShift: 0, lastReformTry: 0, lastWonderTry: 0, docLast: null, ...(sc.ai || {}) },
       colonies: sc.colonies || [],
     };
     state.civs.push(civ);
@@ -181,8 +182,13 @@ export function deserialize(data) {
   for (const c of state.civs) {
     if (!c.territory.length) c.isDeleted = true;
   }
-  state.relations = new Map(data.relations.map(r => [r.k, { a: r.a, b: r.b, score: r.score, war: r.war, warSince: r.warSince, warScoreA: r.warScoreA, warScoreB: r.warScoreB, contact: r.contact, lastBattle: -999 }]));
+  state.relations = new Map(data.relations.map(r => [r.k, {
+    a: r.a, b: r.b, score: r.score, war: r.war, warSince: r.warSince, warScoreA: r.warScoreA, warScoreB: r.warScoreB, contact: r.contact, lastBattle: -999,
+    docA: r.docA ?? -1, docB: r.docB ?? -1, goal: r.goal || null, goalBy: r.goalBy || null, docASince: r.docASince || 0, docBSince: r.docBSince || 0,
+  }]));
   state.treaties = data.treaties || [];
+  // 伟业（v4；旧档 v3 无此字段 → 空）
+  state.wonders = (data.wonders || []).map(w => ({ ...w }));
 
   // 分层决策系统：恢复 Q 表（旧档无此字段 → 保留启发式先验）
   try { if (data.aiBrain) aiBrainDeserialize(data.aiBrain); } catch (_) { /* 保留先验 */ }

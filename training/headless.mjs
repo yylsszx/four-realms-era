@@ -32,6 +32,7 @@ import { aiTick, AI, setTelemetry } from '../js/ai.js';
 import { militaryTick, occupationTick, checkAnnexations } from '../js/military.js';
 import { diplomacyTick, updateContacts } from '../js/diplomacy.js';
 import { pressureTick, techWaveTick, cycleTick, issueTick, memeticsTick, riftsTick, snapshotTick, randomEventsTick, dominanceTick } from '../js/global.js';
+import { wondersTick } from '../js/wonders.js';
 
 function doTick() {
   state.gameTime++;
@@ -45,6 +46,7 @@ function doTick() {
   coloniesTick();
   figuresTick();
   if (t % 2 === 0) cultureTick();
+  if (t % 5 === 0) wondersTick();
   if (t % 10 === 0) updateContacts();
   if (t % 15 === 0) {
     for (const civ of state.civs) {

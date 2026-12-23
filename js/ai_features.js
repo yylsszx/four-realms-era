@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════
-// ai_features.js — 神经决策系统 · 共享观测特征层（单一事实来源）v2
+// ai_features.js — 神经决策系统 · 共享观测特征层（单一事实来源）v3
 //
 // 供三方共用，保证「训练数据 ↔ 浏览器推理」观测空间完全一致：
 //   1. training/collect.mjs   无头对局数据采集（教师 = Q表AI）
@@ -7,26 +7,28 @@
 //   3. training/model.py      网络结构按此维度定义（经 manifest 校验）
 //
 // 架构（MicroStar 式 AlphaStar-lite，适配文明引擎）：
-//   观测 = [自身实体向量 48d] + [邻邦实体 7×19d] + [全局向量 10d]
-//   动作 = 宏观国策(5) → 战和(3×邻邦) / 政策(4) / 扩张门(1)  自回归
+//   观测 = [自身实体向量 48d] + [邻邦实体 7×20d] + [全局向量 11d]
+//   动作 = 宏观国策(5) → 战和(3×邻邦) / 学说(5×邻邦) / 政策(4) / 扩张门(1)  自回归
 //
-// v2 相对 v1 的增强（趋势量 + 对手内情 + 经济周期 + 地理博弈）：
-//   self  +11: 战争强度/粮势趋势/人口趋势/凝聚趋势/军政比/时代进度/经济周期 one-hot×4
-//   pair  +5:  对方稳定/时代/战线数/疲劳/双边条约数
-//   global +2: 疆域占用率/支配压制
+// v3 相对 v2 的增强（战争体系深度）：
+//   pair  +1:  对方对我行使的战争学说（交战时 (1..5)/5，否则 0）
+//   global +1: 伟业动能（已落成伟业数/7）
+//   新增学说头 head_doctrine：5 学说 × 7 邻邦槽（与战和头同构，目标邦强制入槽 0）
 //
 // 规范：所有特征有界（约 [-2, 2]），NaN/Infinity 一律归零。
 // ═══════════════════════════════════════════════════════════
 import { CONFIG, state, U } from './core.js';
 import { civStrength, centroid } from './civs.js';
 import { relOf, hasTreaty, treatiesOf, warsOf } from './diplomacy.js';
+import { doctrineOf } from './warfare.js';
 
-export const SPEC_VERSION = 'v2';
+export const SPEC_VERSION = 'v3';
 export const SELF_DIM = 48;
-export const PAIR_DIM = 19;
-export const GLOBAL_DIM = 10;
+export const PAIR_DIM = 20;
+export const GLOBAL_DIM = 11;
 export const MAX_OTHERS = 7;
 export const N_STRATEGIES = 5;
+export const N_DOCTRINES = 5;
 
 const fin = (v) => (Number.isFinite(v) ? v : 0);
 const log10 = (x) => Math.log10(Math.max(1e-9, x));
@@ -65,6 +67,8 @@ export const FEATURE_SPEC = {
     'theirWarCount',         // 对方战线数
     'theirFatigue',          // 对方战争疲劳
     'ourTreatyCount',        // 双边有效条约数
+    // ── v3 增量：战争学说 ──
+    'theirDoctrine',         // 对方对我行使的战争学说（交战 (1..5)/5，否则 0）
   ],
   global: [
     'pressure', 'phase', 'waveIndex', 'waveActive',
@@ -72,6 +76,8 @@ export const FEATURE_SPEC = {
     // ── v2 增量 ──
     'ownedShare',            // 世界疆域占用率
     'dominantSuppression',   // 支配国压制（世界规模张力）
+    // ── v3 增量 ──
+    'wonderMomentum',        // 伟业动能（已落成伟业数/7）
   ],
 };
 
@@ -214,6 +220,9 @@ export function extractPair(civ, other, out = new Float32Array(PAIR_DIM)) {
     if ((t.a === civ.id && t.b === other.id) || (t.a === other.id && t.b === civ.id)) tc++;
   }
   out[18] = fin(Math.min(tc, 3) / 3);
+  // ── v3 增量：对方对我行使的战争学说（0 = 无交战/未定）
+  const doc = r?.war ? doctrineOf(other.id, r) : -1;
+  out[19] = fin((doc + 1) / 5);
   return out;
 }
 
@@ -233,6 +242,9 @@ export function extractGlobal(out = new Float32Array(GLOBAL_DIM)) {
     out[8] = fin(owned / g.claimable);
   }
   out[9] = state.dominant?.boost ? 1 : 0;
+  // ── v3 增量：伟业动能 ──
+  const wonders = state.wonders || [];
+  out[10] = fin(Math.min(7, wonders.filter(w => w.done).length) / 7);
   return out;
 }
 

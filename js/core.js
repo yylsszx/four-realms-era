@@ -260,6 +260,7 @@ export const state = {
   causality: { points: 12, snapshots: [], lastSnap: 0, rifts: [] },
   memes: [],
   figures: [],
+  wonders: [],             // 伟业工程（v4）：{key, owner, cellIdx, progress, need, done…}
   wave: { index: -1, timer: CONFIG.techWaveConfig.waveInterval, active: false },
   cycle: { phase: 'prosperity', timer: 0, bubble: 0 },
   issue: null,
@@ -278,7 +279,7 @@ export const state = {
   chronicle: [],
   chronicleFilter: 'all',
   history: [],              // 世界统计采样
-  stats: { born: 0, dead: 0, wars: 0, treaties: 0, battles: 0, fragmented: 0, figures: 0 },
+  stats: { born: 0, dead: 0, wars: 0, treaties: 0, battles: 0, fragmented: 0, figures: 0, wonders: 0 },
   dynamic: defaultDynamic(),
   devRates: { expansion: 5, attackFrequency: 8 },   // 天机阁滑杆（相对默认值的倍率基准）
   tradeRoutes: [],          // 贸易路线（diplomacy 重建）
