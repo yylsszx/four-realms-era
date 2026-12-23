@@ -523,6 +523,9 @@ export function dominanceTick() {
       civs: state.civs.length,
       pressure: Math.round(state.globalPressure),
       wave: state.wave.index + 1,
+      ownedShare: +(ws.ownedShare ?? 0).toFixed(3),      // 领土占比
+      pop: Math.round(state.civs.reduce((a, c) => a + c.population, 0)),  // 世界人口
+      wars: [...state.relations.values()].filter(r => r.war).length,   // 活跃战争数
     });
     if (state.history.length > 400) state.history.shift();
   }

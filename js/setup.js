@@ -167,6 +167,7 @@ export function resetState() {
   state.civs = [];
   state.civsMap.clear();
   state.nextCivId = 1;
+  state.raceColorSeq = {};          // 种族配色序列（每局重新展开）
   state.relations = new Map();
   state.treaties = [];
   state.events = [];

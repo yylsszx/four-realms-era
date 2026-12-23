@@ -8,6 +8,7 @@ import { relOf, relLabel, treatiesOf, warsOf } from './diplomacy.js';
 import { hoverInfo } from './render.js';
 import { centerOnCell } from './camera.js';
 import { currentStrategy } from './ai.js';
+import { drawTrend } from './charts.js';
 
 let $ = (id) => document.getElementById(id);
 const raceNames = CONFIG.raceNames, ideoNames = CONFIG.ideologyNames;
@@ -122,7 +123,7 @@ function appendEventEntry(ev) {
   const div = document.createElement('div');
   div.className = 'event-entry';
   div.style.borderLeftColor = ev.color;
-  div.innerHTML = `<span class="muted">${ev.turn}</span> ${U.esc(ev.text)}`;
+  div.innerHTML = `<span class="ev-turn">${ev.turn}</span>${U.esc(ev.text)}`;
   box.prepend(div);
   while (box.children.length > CONFIG.performance.maxEvents) box.lastChild.remove();
   $('eventCount').textContent = ` · ${state.events.length}`;
@@ -157,9 +158,10 @@ function resourceRow(icon, name, value, rate) {
 export function renderWorldOverview() {
   const ws = worldStats();
   const totalPop = state.civs.reduce((a, c) => a + c.population, 0);
-  const ranked = [...state.civs].sort((a, b) => civStrength(b) - civStrength(a)).slice(0, 6);
+  const ranked = [...state.civs].sort((a, b) => civStrength(b) - civStrength(a)).slice(0, 8);
   const waveName = state.wave.index >= 0 ? CONFIG.techWaveConfig.waveNames[state.wave.index] : '前夜';
   const issue = state.issue ? state.issue.type : '—';
+  const strengthMax = ranked.length ? Math.max(...ranked.map(civStrength), 1) : 1;
   $('worldOverview').innerHTML = `
     <div class="ov-grid">
       ${kv('文明数', state.civs.length)}
@@ -169,16 +171,54 @@ export function renderWorldOverview() {
       ${kv('经济周期', CONFIG.cycleNames[state.cycle.phase])}
       ${kv('全球议题', issue)}
     </div>
+    ${trendBlock('civ-pop-trend', '四界脉搏', '文明数 · 人口')}
+    ${trendBlock('civ-press-trend', '全球压力', '压力 · 战争')}
     <div class="ov-rank">
       <div class="ov-rank-title">四界国势榜</div>
       ${ranked.map((c, i) => `
         <div class="rank-row" data-civ="${c.id}">
-          <span class="rank-dot" style="background:${c.color}"></span>
-          <span class="rank-name">${i + 1}. ${U.esc(c.name)}</span>
-          <span class="muted small">${raceNames[c.race]}·${CONFIG.stages[c.stage].name}</span>
+          <span class="rank-num">${i + 1}</span>
+          <span class="rank-dot" style="background:${c.color};color:${c.color}"></span>
+          <span class="rank-name">${U.esc(c.name)}</span>
+          <span class="muted small">${raceNames[c.race]}</span>
           <span class="rank-val">${Math.round(civStrength(c))}</span>
-        </div>`).join('') || '<div class="empty-hint">四界尚无文明</div>'}
+        </div>
+        <div class="progress-bar" style="height:3px;margin:-1px 0 2px 26px;width:calc(100% - 26px)"><div class="progress-fill" style="width:${U.clamp(civStrength(c) / strengthMax * 100, 2, 100)}%;background:${c.color};box-shadow:none"></div></div>`).join('') || '<div class="empty-hint">四界尚无文明</div>'}
     </div>`;
+  drawOverviewTrends();
+}
+
+function trendBlock(id, title, legend) {
+  // 采样未足时显示占位说明，避免空黑块
+  if (!state.history || state.history.length < 2) {
+    return `<div class="trend-block"><div class="trend-title">${title}<span class="trend-legend">${legend}</span></div>
+      <div class="trend-hint">史笔采样中……（约 1 纪元后成图）</div></div>`;
+  }
+  return `<div class="trend-block">
+    <div class="trend-title">${title}<span class="trend-legend">${legend}</span></div>
+    <canvas class="trend-canvas" id="${id}"></canvas>
+  </div>`;
+}
+
+// 采样序列 → 图表数据（补齐缺失回合的最近值，保证时间轴均匀）
+function seriesOf(key) {
+  return state.history.map(h => ({ turn: h.turn, v: h[key] ?? 0 }));
+}
+
+function drawOverviewTrends() {
+  const h = state.history;
+  if (!h || h.length < 2) return;
+  const popCanvas = $('civ-pop-trend');
+  const pressCanvas = $('civ-press-trend');
+  if (!popCanvas || !pressCanvas) return;
+  // 图一「四界脉搏」：文明数（翠绿主序）+ 世界人口（鎏金副序，归零基线各自归一 → 走势可比）
+  drawTrend(popCanvas, seriesOf('civs'), { color: '#7bd88f', zeroBase: true });
+  drawTrend(popCanvas, seriesOf('pop'), { color: 'rgba(238,192,106,0.8)', fill: false, clear: false, zeroBase: true });
+  // 图二「全球压力」：压力（橙红主序，临界参考线）+ 活跃战争数（赤红副序）
+  drawTrend(pressCanvas, seriesOf('pressure'), {
+    color: '#e0865c', zeroBase: true, refValue: CONFIG.globalPressure.maxPressure * 0.8, refColor: 'rgba(224,82,82,0.35)',
+  });
+  drawTrend(pressCanvas, seriesOf('wars'), { color: 'rgba(233,112,112,0.85)', fill: false, clear: false, zeroBase: true });
 }
 
 // ─────────────────────────── 情报面板 ───────────────────────────
@@ -252,6 +292,28 @@ function renderOverview(civ) {
 }
 
 // ── 外交 ──
+// 邦交分构成拆解（事后解释性展示，数值与 diplomacy.js 的动力学一致）
+function opinionFactors(civ, o) {
+  const r = relOf(civ.id, o.id);
+  const f = [];
+  if (r.war) f.push(['交战中', -40, 'bad']);
+  const TT = { alliance: ['同盟', 18, 'good'], non_aggression: ['互不侵犯', 10, 'good'], tech_share: ['科技共享', 6, 'good'], cultural_exchange: ['文化交流', 5, 'good'], economic_union: ['经济同盟', 8, 'good'], resource_aid: ['资源援助', 7, 'good'], reparation: ['战败赔款', -14, 'bad'], vassal: ['附庸关系', 12, 'good'] };
+  for (const t of treatiesOf(civ.id)) {
+    if (t.a !== o.id && t.b !== o.id) continue;
+    const info = TT[t.type]; if (info) f.push(info);
+  }
+  const rp = civ.racePolicy?.[o.race];
+  if (rp === 'exterminate') f.push(['种族敌策', -22, 'bad']);
+  else if (rp === 'isolate') f.push(['隔离政策', -8, 'bad']);
+  else if (rp === 'assimilate') f.push(['同化企图', -4, 'bad']);
+  const pw = civStrength(civ) / Math.max(1, civStrength(o));
+  if (pw < 0.6) f.push(['忌惮强邻', -6, 'bad']);
+  else if (pw > 1.8) f.push(['轻视弱邦', 4, 'good']);
+  const route = (state.tradeRoutes || []).find(t => (t.a === civ.id && t.b === o.id) || (t.a === o.id && t.b === civ.id));
+  if (route) f.push(['商路往来', Math.round(route.strength * 6), 'good']);
+  return f;
+}
+
 function renderDiplomacy(civ) {
   const rels = [];
   for (const o of state.civs) {
@@ -260,6 +322,7 @@ function renderDiplomacy(civ) {
     if (!r.contact && Math.abs(r.score) < 10 && !r.war) continue; // 未接触的略过
     const lab = relLabel(r);
     const score = Math.round(r.score);
+    const factors = opinionFactors(civ, o).slice(0, 5);
     rels.push(`
       <div class="diplomacy-item ${lab.cls}">
         <div style="display:flex;justify-content:space-between">
@@ -268,6 +331,7 @@ function renderDiplomacy(civ) {
         </div>
         ${bar((score + 100) / 200)}
         <div class="small muted">邦交 ${score} · ${raceNames[o.race]} · 国势 ${Math.round(civStrength(o))}</div>
+        ${factors.length ? `<div class="small" style="margin-top:3px;opacity:0.85">${factors.map(([n, d, c]) => `<span class="op-chip ${c}">${n} ${d > 0 ? '+' : ''}${d}</span>`).join('')}</div>` : ''}
       </div>`);
   }
   const vassals = state.civs.filter(c => c.overlord === civ.id);
@@ -555,6 +619,12 @@ export function uiTick() {
   $('topTurn').textContent = '纪元 ' + state.gameTime;
   $('topCivs').textContent = '文明 ' + state.civs.length;
   $('topWave').textContent = state.wave.index >= 0 ? `浪潮 · ${CONFIG.techWaveConfig.waveNames[state.wave.index]}` : '浪潮 · 前夜';
+  const cycleEl = $('topCycle');
+  if (cycleEl) {
+    const wars = [...state.relations.values()].filter(r => r.war).length;
+    cycleEl.textContent = `周期 · ${CONFIG.cycleNames[state.cycle.phase]}${wars ? ` · ⚔${wars}` : ''}`;
+    cycleEl.style.color = wars ? '#e08585' : '';
+  }
 
   // 熵条
   const p = state.globalPressure / CONFIG.globalPressure.maxPressure;

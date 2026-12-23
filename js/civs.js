@@ -55,13 +55,16 @@ export function createCiv(opts) {
   if (cellIdx === undefined || cellIdx < 0) return null;
   const ideology = opts.ideology || rng.pick(CONFIG.ideologies);
 
+  // 个性化配色：同族同色带、色相/亮度错开（同屏多文明可辨识）
+  const colorSeq = state.raceColorSeq[r] = (state.raceColorSeq[r] || 0) + 1;
+
   const civ = {
     id, race: r,
     name: name || genCivName(r, ideology),
     ideology,
     born: state.gameTime,
     isDeleted: false, deathReason: null,
-    color: CONFIG.raceColors[r],
+    color: opts.color || U.civColor(r, colorSeq),
     capital: { idx: cellIdx, x: cellX(cellIdx), y: cellY(cellIdx) },
     territory: [], territorySet: new Set(),
     borderDirty: true, centroidDirty: true, cacheDirty: true,

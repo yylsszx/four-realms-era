@@ -4,7 +4,7 @@
 // 替代原版 SVG 数千节点的方案
 // ═══════════════════════════════════════════════════════════
 import { CONFIG, state, U, Bus, rng } from './core.js';
-import { TERRAIN, RES, RES_INFO, cellX, cellY, setDirtySink } from './world.js';
+import { TERRAIN, RES, RES_INFO, T_WATER, cellX, cellY, setDirtySink } from './world.js';
 import { centroid, borderCells } from './civs.js';
 import { cam, screenToCell, worldToScreen, centerOnCell } from './camera.js';
 
@@ -71,6 +71,7 @@ export function rebuildWorld() { // 读档/回溯后全量重建
 }
 
 // ─────────────────────────── 地形烘焙 ───────────────────────────
+// 高程山体阴影：光从西北照射 → 东南坡暗化、西北坡亮化
 function bakeTerrain() {
   const g = state.grid;
   tctx = terrainLayer.getContext('2d');
@@ -82,59 +83,78 @@ function bakeTerrain() {
       const i = y * g.cols + x;
       const t = TERRAIN[g.terrain[i]];
       const px = x * cs, py = y * cs;
-      // 基底色 + 微变化
-      const jitter = (U.hash(i) - 0.5) * 0.16;
-      tctx.fillStyle = shadeColor(t.color, jitter);
+
+      // ── 高程差分：山体阴影 ──
+      // 取正西/正北邻居高程，光源自西北 → 坡向为负则受光，为正则背光
+      const eW = x > 0 ? g.elevation[i - 1] : g.elevation[i];
+      const eN = y > 0 ? g.elevation[i - g.cols] : g.elevation[i];
+      const slope = (eW - g.elevation[i]) + (eN - g.elevation[i]);
+      const shadeAmt = U.clamp(slope * 3.8, -0.36, 0.46);
+
+      // 水域：深度分色（浅滩亮、深潭暗）
+      if (g.terrain[i] === T_WATER) {
+        const depth = U.clamp((g.elevation[i] - 0.08) / 0.22, 0, 1);
+        tctx.fillStyle = shadeColor(t.color, -depth * 0.55 + (U.hash(i) - 0.5) * 0.04);
+        tctx.fillRect(px, py, cs, cs);
+        continue;
+      }
+
+      // 基底色 + 山体阴影 + 微变化
+      tctx.fillStyle = shadeColor(t.color, shadeAmt + (U.hash(i) - 0.5) * 0.10);
       tctx.fillRect(px, py, cs, cs);
 
-      // 地形符号
+      // 地形符号（手绘感）
       const r = U.hash(i * 7 + 1);
-      tctx.fillStyle = 'rgba(255,255,255,0.05)';
       switch (g.terrain[i]) {
-        case 1: // 森林：小三角树
-          if (r < 0.7) {
-            tctx.fillStyle = 'rgba(70,140,90,0.35)';
-            const tx = px + 3 + r * 4, ty = py + 3 + (U.hash(i * 3) * 4);
+        case 1: // 森林：簇状小树
+          if (r < 0.72) {
+            tctx.fillStyle = 'rgba(96,168,110,0.30)';
+            const tx = px + 2 + r * 5, ty = py + 2 + (U.hash(i * 3) * 5);
             tctx.beginPath();
-            tctx.moveTo(tx, ty + 5); tctx.lineTo(tx + 2.5, ty); tctx.lineTo(tx + 5, ty + 5);
+            tctx.moveTo(tx, ty + 6); tctx.lineTo(tx + 3, ty); tctx.lineTo(tx + 6, ty + 6);
             tctx.closePath(); tctx.fill();
           }
           break;
-        case 2: // 丘陵：弧
-          if (r < 0.5) {
-            tctx.strokeStyle = 'rgba(160,140,100,0.3)'; tctx.lineWidth = 1;
-            tctx.beginPath(); tctx.arc(px + 6, py + 8, 3.5, Math.PI, 0); tctx.stroke();
+        case 2: // 丘陵：双弧叠嶂
+          if (r < 0.55) {
+            tctx.strokeStyle = 'rgba(196,176,130,0.34)'; tctx.lineWidth = 1;
+            tctx.beginPath(); tctx.arc(px + 5, py + 8, 3.2, Math.PI, 0); tctx.stroke();
+            tctx.beginPath(); tctx.arc(px + 9, py + 9, 2.4, Math.PI, 0); tctx.stroke();
           }
           break;
-        case 3: // 山脉：峰
-          tctx.strokeStyle = 'rgba(200,200,210,0.4)'; tctx.lineWidth = 1;
+        case 3: // 山脉：主峰 + 雪线
+          tctx.strokeStyle = 'rgba(212,220,232,0.42)'; tctx.lineWidth = 1;
           tctx.beginPath();
-          tctx.moveTo(px + 1.5, py + 9); tctx.lineTo(px + 6, py + 2.5); tctx.lineTo(px + 10.5, py + 9);
+          tctx.moveTo(px + 1, py + 9.5); tctx.lineTo(px + 6, py + 2.5); tctx.lineTo(px + 11, py + 9.5);
           tctx.stroke();
-          if (r < 0.5) { tctx.fillStyle = 'rgba(230,230,240,0.5)'; tctx.fillRect(px + 5, py + 2.5, 2, 2); }
+          tctx.fillStyle = 'rgba(238,242,248,0.55)';
+          tctx.fillRect(px + 5, py + 2.5, 2, 2);
           break;
         case 4: // 水域：波纹
-          if (r < 0.35) {
-            tctx.strokeStyle = 'rgba(90,140,200,0.22)'; tctx.lineWidth = 1;
+          if (r < 0.30) {
+            tctx.strokeStyle = 'rgba(110,160,220,0.20)'; tctx.lineWidth = 1;
             tctx.beginPath();
             tctx.moveTo(px + 2, py + 4 + r * 6); tctx.quadraticCurveTo(px + 6, py + 2 + r * 6, px + 10, py + 4 + r * 6);
             tctx.stroke();
           }
           break;
-        case 5: // 荒漠：沙点
-          if (r < 0.4) { tctx.fillStyle = 'rgba(220,190,120,0.18)'; tctx.fillRect(px + 3 + r * 6, py + 3 + U.hash(i * 11) * 6, 1.5, 1.5); }
+        case 5: // 荒漠：沙点/沙纹
+          if (r < 0.38) { tctx.fillStyle = 'rgba(228,196,130,0.20)'; tctx.fillRect(px + 3 + r * 6, py + 3 + U.hash(i * 11) * 6, 1.5, 1.5); }
           break;
         default: // 平原：草点
-          if (r < 0.3) { tctx.fillStyle = 'rgba(120,180,120,0.16)'; tctx.fillRect(px + 3 + r * 6, py + 3 + U.hash(i * 13) * 6, 1.5, 1.5); }
+          if (r < 0.30) { tctx.fillStyle = 'rgba(140,190,140,0.16)'; tctx.fillRect(px + 3 + r * 6, py + 3 + U.hash(i * 13) * 6, 1.5, 1.5); }
       }
 
-      // 资源标记
+      // 资源标记（发光符号）
       const res = g.resource[i];
       if (res !== RES.NONE) {
         const info = RES_INFO[res];
-        tctx.fillStyle = info.color;
-        tctx.globalAlpha = 0.85;
         const cx = px + cs / 2, cy = py + cs / 2;
+        // 底光
+        tctx.fillStyle = U.rgba(info.color, 0.20);
+        tctx.beginPath(); tctx.arc(cx, cy, 3.6, 0, Math.PI * 2); tctx.fill();
+        tctx.fillStyle = info.color;
+        tctx.globalAlpha = 0.92;
         tctx.beginPath();
         if (res === RES.FOOD) { tctx.rect(cx - 1.5, cy - 1.5, 3, 3); }
         else if (res === RES.MATERIALS) { tctx.moveTo(cx, cy - 2.4); tctx.lineTo(cx + 2.2, cy + 1.8); tctx.lineTo(cx - 2.2, cy + 1.8); tctx.closePath(); }
@@ -153,10 +173,26 @@ function bakeTerrain() {
       }
     }
   }
-  // 暗角
-  const grd = tctx.createRadialGradient(g.w / 2, g.h / 2, Math.min(g.w, g.h) * 0.3, g.w / 2, g.h / 2, Math.max(g.w, g.h) * 0.75);
+  // 海岸线：水域与陆地交界描亮线（制图感）
+  tctx.strokeStyle = 'rgba(140,190,230,0.28)';
+  tctx.lineWidth = 1.2;
+  tctx.beginPath();
+  for (let y = 0; y < g.rows; y++) {
+    for (let x = 0; x < g.cols; x++) {
+      const i = y * g.cols + x;
+      if (g.terrain[i] !== T_WATER) continue;
+      const px = x * cs, py = y * cs;
+      if (x > 0 && g.terrain[i - 1] !== T_WATER) { tctx.moveTo(px, py); tctx.lineTo(px, py + cs); }
+      if (x < g.cols - 1 && g.terrain[i + 1] !== T_WATER) { tctx.moveTo(px + cs, py); tctx.lineTo(px + cs, py + cs); }
+      if (y > 0 && g.terrain[i - g.cols] !== T_WATER) { tctx.moveTo(px, py); tctx.lineTo(px + cs, py); }
+      if (y < g.rows - 1 && g.terrain[i + g.cols] !== T_WATER) { tctx.moveTo(px, py + cs); tctx.lineTo(px + cs, py + cs); }
+    }
+  }
+  tctx.stroke();
+  // 暗角（减弱，保持中心可读）
+  const grd = tctx.createRadialGradient(g.w / 2, g.h / 2, Math.min(g.w, g.h) * 0.36, g.w / 2, g.h / 2, Math.max(g.w, g.h) * 0.78);
   grd.addColorStop(0, 'rgba(0,0,0,0)');
-  grd.addColorStop(1, 'rgba(0,0,0,0.45)');
+  grd.addColorStop(1, 'rgba(0,0,0,0.38)');
   tctx.fillStyle = grd;
   tctx.fillRect(0, 0, g.w, g.h);
 }
@@ -189,36 +225,47 @@ function bakeCell(i) {
   const civ = state.civsMap.get(owner);
   if (!civ) return;
 
-  // 填充：领土色半透明（透出地形）
-  const a = 0.34 + U.hash(i) * 0.14;
+  // 填充：领土色半透明（透出地形与山体阴影；远观连续、近观见地理）
+  const a = 0.42 + U.hash(i) * 0.12;
   lctx.fillStyle = U.rgba(civ.color, a);
   lctx.fillRect(px, py, cs, cs);
 
-  // 占领阶段罩层
+  // 占领阶段罩层（军管→过渡→归化，红色潮汐退去）
   const occ = g.occPhase[i];
-  if (occ === 1) { lctx.fillStyle = 'rgba(120,10,10,0.35)'; lctx.fillRect(px, py, cs, cs); }
-  else if (occ === 2) { lctx.fillStyle = 'rgba(120,10,10,0.15)'; lctx.fillRect(px, py, cs, cs); }
+  if (occ === 1) { lctx.fillStyle = 'rgba(150,30,30,0.30)'; lctx.fillRect(px, py, cs, cs); }
+  else if (occ === 2) { lctx.fillStyle = 'rgba(150,30,30,0.13)'; lctx.fillRect(px, py, cs, cs); }
 
   // 忠诚度过低示警纹
   const loy = g.loyalty[i];
   if (loy < 0.28 && civ.territory.length > 8) {
-    lctx.strokeStyle = 'rgba(255,120,60,0.5)';
+    lctx.strokeStyle = 'rgba(255,130,60,0.45)';
     lctx.lineWidth = 1;
     lctx.beginPath();
     lctx.moveTo(px, py + cs); lctx.lineTo(px + cs, py);
     lctx.stroke();
   }
 
-  // 边界描线
-  lctx.strokeStyle = U.rgba(civ.color, 0.95);
-  lctx.lineWidth = 1.6;
-  lctx.beginPath();
+  // 边界：暗底勾线 + 亮色主线（经典制图双线式，任何底色上都清晰）
   const o = owner;
-  if (x === 0 || g.owner[i - 1] !== o) { lctx.moveTo(px, py); lctx.lineTo(px, py + cs); }
-  if (x === g.cols - 1 || g.owner[i + 1] !== o) { lctx.moveTo(px + cs, py); lctx.lineTo(px + cs, py + cs); }
-  if (y === 0 || g.owner[i - g.cols] !== o) { lctx.moveTo(px, py); lctx.lineTo(px + cs, py); }
-  if (y === g.rows - 1 || g.owner[i + g.cols] !== o) { lctx.moveTo(px, py + cs); lctx.lineTo(px + cs, py + cs); }
-  lctx.stroke();
+  const edges = [];
+  if (x === 0 || g.owner[i - 1] !== o) edges.push([px, py, px, py + cs]);
+  if (x === g.cols - 1 || g.owner[i + 1] !== o) edges.push([px + cs, py, px + cs, py + cs]);
+  if (y === 0 || g.owner[i - g.cols] !== o) edges.push([px, py, px + cs, py]);
+  if (y === g.rows - 1 || g.owner[i + g.cols] !== o) edges.push([px, py + cs, px + cs, py + cs]);
+  if (edges.length) {
+    // 外描暗线（宽）
+    lctx.strokeStyle = 'rgba(8,10,14,0.60)';
+    lctx.lineWidth = 2.6;
+    lctx.beginPath();
+    for (const [x1, y1, x2, y2] of edges) { lctx.moveTo(x1, y1); lctx.lineTo(x2, y2); }
+    lctx.stroke();
+    // 内亮线（窄，文明色）
+    lctx.strokeStyle = U.rgba(civ.color, 0.98);
+    lctx.lineWidth = 1.2;
+    lctx.beginPath();
+    for (const [x1, y1, x2, y2] of edges) { lctx.moveTo(x1, y1); lctx.lineTo(x2, y2); }
+    lctx.stroke();
+  }
 }
 
 // ─────────────────────────── 特效 ───────────────────────────
@@ -464,11 +511,14 @@ function drawSelection() {
   if (!civ || civ.isDeleted) return;
   const g = state.grid, cs = g.cellSize;
   ctx.save();
-  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-  ctx.lineWidth = 1.8;
-  const pulse = 0.5 + 0.5 * Math.sin(now * 0.005);
-  ctx.shadowColor = 'rgba(255,255,255,0.9)';
-  ctx.shadowBlur = 4 + pulse * 5;
+  // 蚂蚁线行进（负向偏移 → 顺时针流动感）
+  const dashOff = -(now * 0.02) % 18;
+  ctx.setLineDash([10, 8]);
+  ctx.lineDashOffset = dashOff;
+  ctx.strokeStyle = U.rgba(civ.color, 0.95);
+  ctx.lineWidth = 1.6;
+  ctx.shadowColor = U.rgba(civ.color, 0.9);
+  ctx.shadowBlur = 6;
   ctx.beginPath();
   for (const i of civ.territory) {
     const x = cellX(i), y = cellY(i);
@@ -488,15 +538,24 @@ function drawCapitalsAndLabels(dpr) {
 
   for (const civ of state.civs) {
     if (civ.isDeleted) continue;
-    // 首都星标
+    // 首都：文明色星徽 + 外环（沉稳庄重）
     const cx = (civ.capital.x + 0.5) * cs, cy = (civ.capital.y + 0.5) * cs;
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(now * 0.0004);
-    ctx.fillStyle = '#ffffff';
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.0022 + civ.id);
+    // 底座暗环
+    ctx.fillStyle = 'rgba(5,7,10,0.55)';
+    ctx.beginPath(); ctx.arc(0, 0, 7, 0, Math.PI * 2); ctx.fill();
+    // 文明色光环（呼吸）
+    ctx.strokeStyle = U.rgba(civ.color, 0.4 + pulse * 0.35);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(0, 0, 6.5, 0, Math.PI * 2); ctx.stroke();
+    // 星徽缓慢自转
+    ctx.rotate(now * 0.00035);
+    ctx.fillStyle = '#f5f0e0';
     ctx.shadowColor = civ.color;
-    ctx.shadowBlur = 6;
-    starPath(ctx, 5.2, 2.2);
+    ctx.shadowBlur = 7;
+    starPath(ctx, 5.0, 2.1);
     ctx.fill();
     ctx.restore();
 
@@ -506,29 +565,45 @@ function drawCapitalsAndLabels(dpr) {
     if (labelAlpha <= 0.05) continue;
     const c = centroid(civ);
     const sp = worldToScreen((c.x + 0.5) * cs, (c.y + 0.5) * cs);
-    if (sp.x < -60 || sp.y < -30 || sp.x > cam.vw + 60 || sp.y > cam.vh + 30) continue;
+    if (sp.x < -70 || sp.y < -34 || sp.x > cam.vw + 70 || sp.y > cam.vh + 34) continue;
     const areaPx = civ.territory.length * cs * cs * cam.zoom * cam.zoom;
     if (areaPx < 700 && !big) continue; // 极小文明高倍率才显示
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const size = U.clamp(10 + Math.sqrt(civ.territory.length) * 0.5, 10, 15);
-    ctx.font = `bold ${size}px 'Courier New', 'Noto Sans SC', monospace`;
+    const size = U.clamp(11 + Math.sqrt(civ.territory.length) * 0.45, 11, 16);
+    ctx.font = `600 ${size}px 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif`;
     const label = civ.name;
     const stage = CONFIG.stages[civ.stage];
-    // 阴影底
-    ctx.globalAlpha = 0.55 * labelAlpha;
-    ctx.fillStyle = '#000';
-    const tw = ctx.measureText(label).width + 16;
-    ctx.fillRect(sp.x - tw / 2, sp.y + 8, tw, size + 4);
+    const tw = ctx.measureText(label).width;
+    // 药丸底：半透明暗底 + 文明色顶线
+    const padX = 9, pillH = size + 8;
+    ctx.globalAlpha = 0.72 * labelAlpha;
+    ctx.fillStyle = 'rgba(8,11,16,0.92)';
+    roundRect(ctx, sp.x - tw / 2 - padX, sp.y + 7, tw + padX * 2, pillH, 4);
+    ctx.fill();
+    ctx.fillStyle = U.rgba(civ.color, 0.85);
+    ctx.fillRect(sp.x - tw / 2 - padX, sp.y + 7, tw + padX * 2, 2);
+    // 国名
     ctx.globalAlpha = labelAlpha;
-    ctx.fillStyle = U.shade(civ.color, 0.35);
-    ctx.fillText(label, sp.x, sp.y + 8 + size);
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    ctx.font = `${size - 3}px 'Courier New', monospace`;
-    ctx.fillText(stage.icon + ' ' + stage.name, sp.x, sp.y + 8 + size + size - 1);
+    ctx.fillStyle = U.shade(civ.color, 0.42);
+    ctx.fillText(label, sp.x, sp.y + 7 + size + 2);
+    // 阶段（小号，置于药丸下方）
+    ctx.font = `${size - 3}px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(200,208,218,0.6)';
+    ctx.fillText(stage.icon + ' ' + stage.name, sp.x, sp.y + 7 + pillH + size - 4);
     ctx.globalAlpha = 1;
     cameraTransform(dpr); // 恢复世界变换
   }
+}
+
+function roundRect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
 }
 
 function starPath(c, R, r) {
@@ -553,6 +628,7 @@ function drawWaveFlash() {
 
 // ─────────────────────────── 小地图 ───────────────────────────
 let lastMini = 0;
+const TERRAIN_MINI = [[62, 66, 42], [40, 84, 54], [92, 74, 46], [86, 90, 100], [26, 52, 86], [108, 86, 42]]; // 制图小地色（提亮）
 export function renderMinimap(force) {
   if (!mctx || !state.grid) return;
   if (!force && now - lastMini < 600) return;
@@ -562,11 +638,16 @@ export function renderMinimap(force) {
   const data = img.data;
   for (let i = 0; i < g.n; i++) {
     const o = g.owner[i];
-    let r = 8, gg = 10, b = 14;
+    const [tr, tg, tb] = TERRAIN_MINI[g.terrain[i]];
+    let r = tr, gg = tg, b = tb;
     if (o) {
       const civ = state.civsMap.get(o);
-      if (civ) { const [cr, cg, cb] = U.hexToRgb(civ.color); r = cr; gg = cg; b = cb; }
-    } else if (g.terrain[i] === 4) { r = 14; gg = 26; b = 40; }
+      if (civ) {
+        const [cr, cg, cb] = U.hexToRgb(civ.color);
+        // 领土色与地形色 65:35 混合 → 既见版图又见地理
+        r = (cr * 0.74 + tr * 0.26) | 0; gg = (cg * 0.74 + tg * 0.26) | 0; b = (cb * 0.74 + tb * 0.26) | 0;
+      }
+    }
     const p = i * 4;
     data[p] = r; data[p + 1] = gg; data[p + 2] = b; data[p + 3] = 255;
   }

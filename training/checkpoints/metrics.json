@@ -1,0 +1,17 @@
+{
+  "samples": 92086,
+  "by_kind": {
+    "macro": 53504,
+    "war": 6700,
+    "policy": 5264,
+    "expand": 26618
+  },
+  "val_agreement": {
+    "macro": 0.7623,
+    "war": 0.7794,
+    "policy": 0.5468,
+    "expand": 0.8565
+  },
+  "params": 340813,
+  "adv_weight_beta": "std(R)"
+}

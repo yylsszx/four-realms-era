@@ -56,13 +56,15 @@
   <!-- 顶部状态条 -->
   <div id="topBar">
     <span id="topTitle">四界纪元</span>
-    <span class="top-sep">|</span>
+    <span class="top-sep">·</span>
     <span id="topTurn">纪元 0</span>
-    <span class="top-sep">|</span>
+    <span class="top-sep">·</span>
     <span id="topCivs">文明 0</span>
-    <span class="top-sep">|</span>
+    <span class="top-sep">·</span>
+    <span id="topCycle">周期 · 繁荣</span>
+    <span class="top-sep">·</span>
     <span id="topWave">浪潮 · 前夜</span>
-    <span class="top-sep">|</span>
+    <span class="top-sep">·</span>
     <span id="topFps">-- fps</span>
   </div>
 
@@ -210,6 +212,10 @@
       <div class="control-item"><div class="control-label"><span>文化强度</span><span class="control-value" id="cultureWeightValue">0.10</span></div><input type="range" id="cultureWeightControl" min="0.01" max="0.5" step="0.01" value="0.1"></div>
       <div class="control-item"><div class="control-label"><span>国家凝聚力</span><span class="control-value" id="cohesionWeightValue">0.10</span></div><input type="range" id="cohesionWeightControl" min="0.01" max="0.5" step="0.01" value="0.1"></div>
       <div class="control-item"><div class="control-label"><span>科技因素</span><span class="control-value" id="techWeightValue">0.20</span></div><input type="range" id="techWeightControl" min="0.01" max="0.5" step="0.01" value="0.2"></div></div>
+    <div class="control-group"><div class="control-title">决策 AI 后端</div>
+      <div class="control-item"><div class="control-label"><span id="aiBackendName">混合集成</span><span class="control-value" id="aiBackendStatus">…</span></div>
+        <div class="preset-buttons"><button class="preset-button" id="aiBackendQtable" title="HRL-IM/CBS 式多层 Q 表（在线强化学习）">Q 表</button><button class="preset-button" id="aiBackendNeural" title="PyTorch 训练导出的 MicroStar 式策略网络（浏览器内推理）">神经网络</button><button class="preset-button" id="aiBackendHybrid" title="神经网络概率 × Q 表 softmax 集成">混合</button></div>
+        <div class="small muted" id="aiBackendInfo" style="margin-top:4px">神经网络：加载中…</div></div></div>
     <div class="control-group"><div class="control-title">预设方案</div>
       <div class="preset-buttons"><button class="preset-button" id="presetBalanced">平衡模式</button><button class="preset-button" id="presetAggressive">侵略模式</button><button class="preset-button" id="presetDefensive">防御模式</button><button class="preset-button" id="presetUnification">统一加速</button></div>
       <div class="preset-buttons"><button class="preset-button" id="presetChaos">混乱模式</button><button class="preset-button" id="presetStagnation">停滞模式</button><button class="preset-button" id="presetReset">重置</button></div></div>

@@ -7,6 +7,8 @@ import { addTreaty, makePeace } from './diplomacy.js';
 import { borderRebellion } from './loyalty.js';
 import { causalityAction, triggerWave, triggerIssue } from './global.js';
 import { randomEmptyCell, setOwner, nearestCivDist, cellX, cellY } from './world.js';
+import { AI, AI_BACKEND_NAMES } from './ai.js';
+import { Neural } from './ai_neural.js';
 
 let $ = (id) => document.getElementById(id);
 
@@ -14,6 +16,7 @@ export function initTools() {
   initPanelToggles();
   initDevTools();
   initDynamicControls();
+  initAIBackendControls();
   initPlayerActions();
 }
 
@@ -379,6 +382,44 @@ const ACTIONS = [
   { key: 'blaze', name: '星火燎原', cost: 3, cd: 90, desc: '扩张欲望高涨（150回）' },
 ];
 const actionCooldowns = {};
+
+// ─────────────────────────── 决策 AI 后端选择 ───────────────────────────
+function refreshAIBackendUI() {
+  const nameEl = $('aiBackendName'), statusEl = $('aiBackendStatus'), infoEl = $('aiBackendInfo');
+  if (!nameEl) return;
+  const active = AI.active;
+  nameEl.textContent = AI_BACKEND_NAMES[AI.backend] || AI.backend;
+  statusEl.textContent = active === AI.backend ? '生效中' : '已回落 Q 表';
+  const btns = { qtable: $('aiBackendQtable'), neural: $('aiBackendNeural'), hybrid: $('aiBackendHybrid') };
+  for (const [k, b] of Object.entries(btns)) if (b) b.classList.toggle('active', AI.backend === k);
+  if (infoEl) {
+    if (Neural.ready) {
+      const agree = Neural.manifest?.valAgreement || {};
+      infoEl.textContent = `神经网络：${Neural.info.version} 已加载 · ${Neural.info.params.toLocaleString()} 参数 · ` +
+        `JS↔PyTorch 校验通过（宏观一致率 ${Math.round((agree.macro || 0) * 100)}%）`;
+    } else if (Neural.status === 'failed') {
+      infoEl.textContent = `神经网络：加载失败（${Neural.failReason}），Q 表后端兜底`;
+    } else {
+      infoEl.textContent = '神经网络：加载中…';
+    }
+  }
+}
+
+function initAIBackendControls() {
+  const pick = (btnId, backend) => {
+    $(btnId).addEventListener('click', () => {
+      AI.setBackend(backend);
+      addEvent(`决策 AI 切换为【${AI_BACKEND_NAMES[backend]}】`, '#d4a843', 'civ', true);
+      refreshAIBackendUI();
+    });
+  };
+  pick('aiBackendQtable', 'qtable');
+  pick('aiBackendNeural', 'neural');
+  pick('aiBackendHybrid', 'hybrid');
+  refreshAIBackendUI();
+  // 模型异步加载完成 / 用户切换后端 → 刷新显示
+  Bus.on('aiBackend', refreshAIBackendUI);
+}
 
 function refreshPlayerActionSelect() {
   const sel = $('playerActionSelect');

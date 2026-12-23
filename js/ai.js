@@ -1,45 +1,95 @@
 // ═══════════════════════════════════════════════════════════
-// ai.js — 分层文明决策系统（HRL-IM/CBS 式多层 Q 表架构）
+// ai.js — 分层文明决策系统（可插拔后端）
 //
-// 设计源自 RTS 微操研究的分层多 Q 表思路（上层"军队整体"聚类策略选择 +
-// 下层"单单位"战术执行 + 影响图哈希观测压缩），适配到文明引擎的
-// 观测空间（国势八维）与动作空间（宏观五策 + 战和/政策战术动作）：
+// 后端（AI.backend，运行时可切）：
+//   · qtable  —— 本文件的多层 Q 表（HRL-IM/CBS 式，在线强化学习）
+//   · neural  —— PyTorch 训练导出的 MicroStar 式策略网络（js/nn.js 推理）
+//   · hybrid  —— 神经网络概率 × Q 表 softmax 集成（网络泛化 + 在线自适应）
 //
-//   ┌ 观测压缩层（影响图哈希）────────────────────────┐
-//   │ 国势八维 → 混合进制状态码（7776 个状态桶）           │
-//   │ 相对国力·战争状态·疲劳·稳定·疆域·粮食·威胁·全球压力  │
-//   └─────────────────────────────────────┘
-//              ↓ obsCode(civ)
-//   ┌ 上层：宏观策略 Q 表（文明整体，按种族共享 → 种族战略文化）┐
-//   │ 动作：开拓 / 内政 / 征伐 / 守成 / 远殖                │
-//   └─────────────────────────────────────┘
-//              ↓ strategy 调制
-//   ┌ 下层：战术执行 Q 表（单点决策）───────────────────┐
-//   │ · 战和 Q 表：对每段邦交 → 升级 / 维持 / 缓和         │
-//   │ · 政策 Q 表：四种国策取向                          │
-//   │ · 扩张目标：启发式评分 + 策略调制（战时蚕食敌境）      │
-//   └─────────────────────────────────────┘
-//              ↓ 回合结果
-//   ┌ 强化学习闭环（在线 Q-learning）────────────────────┐
-//   │ reward = Δ疆域 + Δ稳定 + Δ相对国力 + Δ人口 − 疲劳损耗  │
-//   │ Q[s,a] += α(r + γ·maxQ[s′] − Q[s,a])  ε-greedy 探索 │
-//   └─────────────────────────────────────┘
+// 无论何种后端，以下硬约束安全栏始终生效：
+//   条约（盟友/互不侵犯不可攻）、两线作战上限、附庸不主动开战、
+//   疲劳阈值不启新战、不主动进攻明显强敌、换策 48 回合防抖。
 //
-// 特性：
-//   · 静态可部署：纯 Q 表（Float32Array），无神经网络依赖；
-//   · 可解释：国策切换写入编年史，情报面板实时可见；
-//   · 在线学习：随对局自适应（打不过学会避战，扩张过载学会守成）；
-//   · 硬约束安全栏：条约、双线作战、附庸身份等规则学习器不可越过；
-//   · 持久化：Q 表随存档保存（见 saveload.js ↔ aiBrainSerialize）。
+// 遥测（setTelemetry）：训练数据采集器挂接后，每个决策点输出
+// （观测, 动作, 奖励）——供 PyTorch 行为克隆 / 优势加权训练。
+//   详见 training/collect.mjs ↔ training/train.py。
 // ═══════════════════════════════════════════════════════════
-import { CONFIG, state, U, rng, addEvent } from './core.js';
+import { CONFIG, state, U, rng, addEvent, Bus } from './core.js';
 import { TERRAIN, RES, setOwner, cellX, cellY, nearestCivDist } from './world.js';
-import { civStrength, borderCells, ensureCache, foundColony, applyReform, collectMods, raceTraits, spawnRandomCiv, isAtWar } from './civs.js';
+import { civStrength, borderCells, ensureCache, foundColony, applyReform, collectMods, raceTraits, spawnRandomCiv, isAtWar, centroid } from './civs.js';
 import { relOf, declareWar, makePeace, proposeTreaty, hasTreaty, warsOf } from './diplomacy.js';
+import { Neural } from './ai_neural.js';
+import { buildObs, updateTrendSnap } from './ai_features.js';
 
 const THINK = 4;                 // 决策错峰间隔（回合/文明）
 const ALPHA = 0.12;              // 学习率
 const GAMMA = 0.92;              // 折扣因子
+
+// ─────────────────────────── 决策后端（可插拔） ───────────────────────────
+export const AI = {
+  backend: (() => {
+    try {
+      const v = (typeof localStorage !== 'undefined') && localStorage.getItem('fre_ai_backend');
+      return (v === 'qtable' || v === 'neural' || v === 'hybrid') ? v : 'hybrid';
+    } catch (_) { return 'hybrid'; }
+  })(),
+  // 生效后端：模型未就绪时任何选择都回落 Q 表（永不因模型故障而卡死）
+  get active() { return (Neural.ready && this.backend !== 'qtable') ? this.backend : 'qtable'; },
+  setBackend(b) {
+    if (!['qtable', 'neural', 'hybrid'].includes(b)) return;
+    this.backend = b;
+    try { localStorage.setItem('fre_ai_backend', b); } catch (_) { }
+    Bus.emit('aiBackend');
+  },
+};
+
+// 后端展示名（UI 用）
+export const AI_BACKEND_NAMES = { qtable: 'Q 表 · 分层强化学习', neural: '神经网络 · PyTorch', hybrid: '混合集成（网络×Q表）' };
+
+// 从概率分布采样（用游戏 rng，保持种子确定性）；fallback=分布异常时的兜底动作
+function sampleCdf(probs, fallback = 0) {
+  let sum = 0;
+  for (const p of probs) sum += p;
+  if (!(sum > 0) || !Number.isFinite(sum)) return fallback;
+  const u = rng.next();
+  let c = 0;
+  for (let i = 0; i < probs.length; i++) {
+    c += probs[i] / sum;
+    if (u < c) return i;
+  }
+  return probs.length - 1;
+}
+// Q 值行 → softmax 概率（温度 0.35，兼顾锋利与平滑）
+function qProbs(Q, s, n, temp = 0.35) {
+  let mx = -Infinity;
+  for (let a = 0; a < n; a++) { const v = Q[s * n + a]; if (v > mx) mx = v; }
+  let sum = 0;
+  const out = new Array(n);
+  for (let a = 0; a < n; a++) { out[a] = Math.exp((Q[s * n + a] - mx) / temp); sum += out[a]; }
+  for (let a = 0; a < n; a++) out[a] /= sum;
+  return out;
+}
+function argmaxArr(arr) { let b = 0, bv = -Infinity; for (let i = 0; i < arr.length; i++) if (arr[i] > bv) { bv = arr[i]; b = i; } return b; }
+
+// ─────────────────────────── 训练遥测（数据采集用） ───────────────────────────
+let telemetry = null;
+export function setTelemetry(fn) { telemetry = typeof fn === 'function' ? fn : null; }
+function emitObs(kind, civ, obs, action, extra = {}) {
+  if (!telemetry || !obs) return;
+  const r4 = (x) => Math.round(x * 10000) / 10000;
+  // macroAct = 该决策时刻实际生效的宏观国策（自回归条件，训练用）
+  // 宏观记录本身：action=防抖后生效动作（游戏端防抖在推理端同样保留）
+  let macroAct = civ.ai.strat;
+  if (kind === 'macro') macroAct = action;
+  if (!(macroAct >= 0)) macroAct = 0;
+  try {
+    telemetry({
+      kind, civId: civ.id, race: civ.race, turn: state.gameTime, action, macroAct, ...extra,
+      self: Array.from(obs.self, r4), others: Array.from(obs.others, r4),
+      mask: Array.from(obs.mask), global: Array.from(obs.global, r4),
+    });
+  } catch (_) { /* 遥测绝不影响游戏 */ }
+}
 
 // ─────────────────────────── 宏观策略定义 ───────────────────────────
 export const STRATEGIES = [
@@ -194,8 +244,8 @@ function epsGreedy(Q, s, nActions, eps) {
   return argmax(Q, s, nActions);
 }
 
-// ─────────────────────────── 奖励函数 ───────────────────────────
-function relPowerNow(civ) {
+// ─────────────────────────── 奖励函数（导出供采集器计算回报流） ───────────────────────────
+export function relPowerNow(civ) {
   let sum = 0, n = 0;
   for (const o of state.civs) {
     if (o.id === civ.id || o.isDeleted) continue;
@@ -205,7 +255,7 @@ function relPowerNow(civ) {
   return n ? civStrength(civ) / (sum / n) : 1;
 }
 
-function snapBase(civ) {
+export function snapBase(civ) {
   return {
     terr: civ.territory.length,
     stab: civ.economy.stability,
@@ -218,7 +268,7 @@ function snapBase(civ) {
 }
 
 // 国势增量 → 标量奖励（各分量归一化后加权，限幅防止单事件主导）
-function computeReward(civ, b) {
+export function computeReward(civ, b) {
   const dTerr = (civ.territory.length - b.terr) / Math.max(6, b.terr * 0.5);
   const dStab = (civ.economy.stability - b.stab) * 2.0;
   const dRel = (relPowerNow(civ) - b.relPow) / 1.5;
@@ -236,25 +286,47 @@ export function aiTick() {
     if ((civ.id + state.gameTime) % THINK !== 0) continue;
     const mods = civ._mods || collectMods(civ);
     ensureCache(civ);
+    // 趋势快照（30 回合等效速率 → v2 观测特征用；错峰天然分散开销）
+    if (!civ._trend || state.gameTime - civ._trend.turn >= 30) updateTrendSnap(civ);
 
-    // ── 宏观策略：学习更新 + ε-greedy 选择 ──
+    // ── 宏观策略：学习更新 + 后端选择 ──
     const s = obsCode(civ);
     const ai = civ.ai;
     if (ai.lastObs >= 0 && ai.lastAct >= 0 && ai.base) {
       const r = computeReward(civ, ai.base);
       qUpdate(macroQ[civ.race] || macroQ.human, ai.lastObs, ai.lastAct, r, s, STRATEGIES.length);
+      // 遥测：奖励流（采集器折算折扣回报 → 宏观决策的优势权重）
+      if (telemetry) {
+        try { telemetry({ kind: 'reward', civId: civ.id, turn: state.gameTime, reward: r }); } catch (_) { }
+      }
     }
     const eps = U.clamp(0.05 + (mods.aggression || 0.7) * 0.06, 0.05, 0.16);
-    let act = epsGreedy(macroQ[civ.race] || macroQ.human, s, STRATEGIES.length, eps);
-    // 防抖（避免国策抖动）：双重门槛 ——
-    //   1) 最小停留：换策后 48 回合内不再换；
-    //   2) 优势阈值：新策略 Q 值需领先当前策略 0.15 才切换
-    if (ai.strat >= 0 && act !== ai.strat) {
-      const Q = macroQ[civ.race] || macroQ.human;
-      const dwell = state.gameTime - (ai.stratSince || 0) < 48;
-      const margin = Q[s * STRATEGIES.length + act] < Q[s * STRATEGIES.length + ai.strat] + 0.15;
-      if (dwell || margin) act = ai.strat;
+    const neu = (AI.active !== 'qtable') ? Neural.decide(civ) : null;
+    let act;
+    if (neu && AI.active === 'neural') {
+      act = sampleCdf(neu.macroP, 0);
+    } else if (neu && AI.active === 'hybrid') {
+      const qp = qProbs(macroQ[civ.race] || macroQ.human, s, STRATEGIES.length);
+      act = sampleCdf(qp.map((q, i) => 0.5 * q + 0.5 * neu.macroP[i]));
+    } else {
+      act = epsGreedy(macroQ[civ.race] || macroQ.human, s, STRATEGIES.length, eps);
     }
+    // 遥测：宏观决策样本（obs 里的国策 one-hot = 决策前旧国策 → 网络学到"惯性"）
+    //   raw  = 防抖前的原始策略选择（监督信号——游戏端防抖推理时同样保留）
+    //   action = 防抖后生效动作
+    // 防抖（避免国策抖动）：1) 最小停留 48 回合对所有后端生效；
+    // 2) Q 值优势门槛仅当 Q 声音参与决策（qtable/hybrid）时生效
+    const rawAct = act;
+    if (ai.strat >= 0 && act !== ai.strat) {
+      const dwell = state.gameTime - (ai.stratSince || 0) < 48;
+      let keep = dwell;
+      if (!keep && AI.active !== 'neural') {
+        const Q = macroQ[civ.race] || macroQ.human;
+        keep = Q[s * STRATEGIES.length + act] < Q[s * STRATEGIES.length + ai.strat] + 0.15;
+      }
+      if (keep) act = ai.strat;
+    }
+    if (telemetry) emitObs('macro', civ, buildObs(civ), act, { raw: rawAct });
     if (act !== ai.strat) ai.stratSince = state.gameTime;
     ai.lastObs = s; ai.lastAct = act;
     ai.base = snapBase(civ);
@@ -298,6 +370,13 @@ export function currentStrategy(civ) {
 function strategyOf(civ) { const a = civ.ai.strat; return (a === undefined || a === null || a < 0) ? STRATEGIES[0] : STRATEGIES[a]; }
 
 function thinkExpansion(civ, mods, devExpansion) {
+  // 遥测：扩张门样本（标签 = 本回合是否实际拓土）
+  const teleObs = telemetry ? buildObs(civ) : null;
+  const fired = attemptExpansion(civ, mods, devExpansion);
+  if (telemetry) emitObs('expand', civ, teleObs, fired ? 1 : 0);
+}
+
+function attemptExpansion(civ, mods, devExpansion) {
   const strat = strategyOf(civ);
   const g = state.grid;
   const terr = civ.territory.length;
@@ -307,13 +386,27 @@ function thinkExpansion(civ, mods, devExpansion) {
   // 策略调制：开拓/远殖更积极；守成/内政收敛
   const stratMul = { EXPAND: 1.7, DEVELOP: 0.55, WAR: 0.8, CONSOLIDATE: 0.45, COLONIZE: 0.85 }[strat.key] || 1;
   const overext = terr > adminCap * 1.4 ? 0.35 : 1;
-  const desire = 0.18 * stratMul * state.dynamic.expansion * state.dynamic.expansionFrequency * devExpansion *
+  // 教师欲望（Q 表后端直接使用；也是神经模式的对照项）
+  let desire = 0.18 * stratMul * state.dynamic.expansion * state.dynamic.expansionFrequency * devExpansion *
     (mods.aggression * 0.5 + Math.min(1, density * 0.35)) * overext *
     (civ.economy.stability < 0.3 ? 0.3 : 1);
-  if (!rng.chance(Math.min(0.95, desire))) return;
+
+  // 神经网络扩张头：P(拓土|观测) 与教师欲望同源同标定（都是伯努利概率）——
+  //   neural  → 直接替换（滑杆倍率保留在外层）
+  //   hybrid → 与教师欲望 50/50 概率集成
+  // 绝不做 desire×p 的连乘（那会把欲望平方化、过度抑制扩张）
+  if (AI.active !== 'qtable') {
+    const neu = Neural.decide(civ);
+    if (neu) {
+      const sliderMul = state.dynamic.expansion * state.dynamic.expansionFrequency * devExpansion;
+      if (AI.active === 'neural') desire = U.clamp(neu.expandP, 0.01, 0.95) * sliderMul;
+      else desire = 0.5 * desire + 0.5 * U.clamp(neu.expandP, 0.01, 0.95) * sliderMul;
+    }
+  }
+  if (!rng.chance(Math.min(0.95, desire))) return false;
 
   const border = borderCells(civ);
-  if (!border.length) return;
+  if (!border.length) return false;
 
   // 采样找最优目标格（启发式评分 + 策略调制）
   let best = -1, bestScore = -1;
@@ -337,12 +430,13 @@ function thinkExpansion(civ, mods, devExpansion) {
       if (score > bestScore) { bestScore = score; best = ni; }
     }
   }
-  if (best < 0 || bestScore < minScore) return;
+  if (best < 0 || bestScore < minScore) return false;
   const cost = 2.2 * TERRAIN[g.terrain[best]].cost * state.dynamic.expansionSpeed;
-  if (civ.resources.materials < cost) return;
+  if (civ.resources.materials < cost) return false;
   civ.resources.materials -= cost;
   setOwner(best, civ.id);
   civ.stats.cellsTaken++;
+  return true;
 }
 
 // ─────────────────────────── 战术：战和决策（Q 表） ───────────────────────────
@@ -358,6 +452,20 @@ function thinkWarPeace(civ, mods) {
   const ai = civ.ai;
   const myS = civStrength(civ);
   const strat = strategyOf(civ);
+  // 神经网络：一次前向，战和槽位复用（含各交战国/候选目标）
+  const neu = (AI.active !== 'qtable') ? Neural.decide(civ) : null;
+
+  // 战和动作选择：三后端统一入口
+  //   inWar 语境：维持/升级/缓和 → 采样（可逆动作，保留多样性）
+  //   候选宣战语境（在下方候选循环）：argmax 门控 + 概率估值
+  const pickWar = (slotProbs, s) => {
+    if (slotProbs && AI.active === 'neural') return sampleCdf(slotProbs, 1);
+    if (slotProbs && AI.active === 'hybrid') {
+      const qp = qProbs(warQ, s, 3);
+      return sampleCdf(slotProbs.map((p, i) => 0.5 * p + 0.5 * qp[i]), 1);
+    }
+    return epsGreedy(warQ, s, 3, 0.10);
+  };
 
   // 1) 现有战争：逐条评估（学习上一步的结果）
   for (const w of wars) {
@@ -373,11 +481,13 @@ function thinkWarPeace(civ, mods) {
       const rw = (myLead - lastWS) * 0.05 + ((civ.stats.battlesWon - (ai.warBase?.won || 0)) - (civ.stats.battlesLost - (ai.warBase?.lost || 0))) * 0.05 - civ.military.fatigue * 0.004;
       qUpdate(warQ, ai.warLast?.s ?? s, ai.warLast?.a ?? 0, U.clamp(rw, -1, 1), s, 3);
     }
-    const a = epsGreedy(warQ, s, 3, 0.10);
+    const a = pickWar(Neural.warSlot(neu, w.enemy), s);
     ai.warLast = { s, a };
     ai.warBase = ai.warBase || {};
     ai.warBase[w.enemy] = myLead;
     ai.warBase.won = civ.stats.battlesWon; ai.warBase.lost = civ.stats.battlesLost;
+    // 遥测：交战中的战和决策（目标强制入槽 0，排列等变 → 与推理分布一致）
+    if (telemetry) emitObs('war', civ, buildObs(civ, { include: [w.enemy] }), a, { target: w.enemy, atWar: 1 });
 
     if (a === 2) { // 缓和 → 求和（优势方索要赔款）
       makePeace(civ.id, w.enemy, myLead > 3 ? 'reparation' : null);
@@ -412,14 +522,34 @@ function thinkWarPeace(civ, mods) {
     if (ratio < 0.9) continue;              // 硬约束：不主动进攻明显强于己者
     const pwB = ratio >= 1.6 ? 3 : ratio >= 1.15 ? 2 : ratio >= 0.9 ? 1 : 0;
     const s = warObsCode(pwB, r.score, civ.military.fatigue, 0);
-    const a = epsGreedy(warQ, s, 3, 0.10);
-    let val = warQ[s * 3 + a];
+    // 后端选择：宣战是不可逆动作 → 概率集成的 argmax 门控（非采样）
+    const slotP = Neural.warSlot(neu, o.id);
+    let a, val;
+    if (slotP && AI.active === 'neural') {
+      a = argmaxArr(slotP);
+      val = slotP[1];                          // P(升级)
+    } else if (slotP && AI.active === 'hybrid') {
+      const qp = qProbs(warQ, s, 3);
+      a = argmaxArr(slotP.map((p, i) => p + qp[i]));
+      val = 0.5 * slotP[1] + 0.5 * qp[1];
+    } else {
+      a = epsGreedy(warQ, s, 3, 0.10);
+      val = warQ[s * 3 + a];
+    }
+    // 地理折扣：远敌折价（跨大陆远征损耗高、占领难维系）
+    const cA = centroid(civ), cB = centroid(o);
+    if (cA && cB && state.grid) {
+      const diag = Math.hypot(state.grid.w, state.grid.h) || 1;
+      val -= U.clamp(Math.hypot(cA.x - cB.x, cA.y - cB.y) / diag, 0, 1) * 0.45;
+    }
     // 目标偏好（启发式，不进 Q 表）
     val += (r.score < 0 ? 0.15 : 0) + (civ.racePolicy[o.race] === 'exterminate' ? 0.2 : 0);
     if (strat.key === 'WAR') val += 0.35;
     if (civ.race === 'calamity') val += 0.15;
     if (civ.race === 'end') val -= 0.25;
     if (o.overlord) val -= 0.3;
+    // 遥测：候选目标的战和评估（目标强制入槽 0）
+    if (telemetry) emitObs('war', civ, buildObs(civ, { include: [o.id] }), a, { target: o.id, atWar: 0 });
     if (val > bestVal && a === 1) { bestVal = val; target = o; targetS = s; targetA = a; }
   }
   if (target) {
@@ -441,7 +571,18 @@ function thinkPolicies(civ, mods) {
   const hap = civ.economy.happiness >= 0.6 ? 2 : civ.economy.happiness >= 0.35 ? 1 : 0;
   const s = (atWar ? 1 : 0) * 18 + (famine ? 1 : 0) * 9 + stab * 3 + hap;
 
-  const a = epsGreedy(policyQ, s, 4, 0.12);
+  // 后端选择：政策取向（可逆、缓慢 → 采样保留多样性）
+  const neu = (AI.active !== 'qtable') ? Neural.decide(civ) : null;
+  let a;
+  if (neu && AI.active === 'neural') {
+    a = sampleCdf(neu.policyP, 0);
+  } else if (neu && AI.active === 'hybrid') {
+    const qp = qProbs(policyQ, s, 4);
+    a = sampleCdf(qp.map((q, i) => 0.5 * q + 0.5 * neu.policyP[i]));
+  } else {
+    a = epsGreedy(policyQ, s, 4, 0.12);
+  }
+  if (telemetry) emitObs('policy', civ, buildObs(civ), a);
   const preset = POLICY_PRESETS[a];
   // 战术偏好：征伐倾向战时动员（非 Q 逻辑直接给出合理先验）
   const strat = strategyOf(civ);

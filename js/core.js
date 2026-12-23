@@ -23,6 +23,9 @@ export const CONFIG = {
   races: ['human', 'calamity', 'nether', 'end'],
   ideologies: ['shanrang', 'shixi', 'shenquan', 'buluo', 'gonghe'],
 
+  // 种族色相锚点：同族文明在色相带内展开，保证「族性可辨 + 国国可分」
+  raceHue: { human: 145, calamity: 13, nether: 285, end: 210 },
+
   raceTraits: {
     human:    { stability: 1.2, growthRate: 1.1, military: 1.0, diplomacy: 1.2, assimilationPower: 0.9, mobility: 1.0, tradeBonus: 1.1, colonyChance: 0.015, aggression: 0.5, resilience: 1.2, adaptability: 1.1, defenseBase: 1.2, defenseRecovery: 1.1 },
     calamity: { stability: 0.8, growthRate: 1.3, military: 1.4, diplomacy: 0.7, assimilationPower: 0.7, mobility: 1.1, tradeBonus: 0.8, colonyChance: 0.008, aggression: 1.0, resilience: 1.0, adaptability: 0.9, defenseBase: 1.0, defenseRecovery: 0.9 },
@@ -32,6 +35,7 @@ export const CONFIG = {
 
   raceColors: { human: '#4caf50', calamity: '#f44336', nether: '#9c27b0', end: '#2196f3' },
   raceNames: { human: '人类', calamity: '灾厄', nether: '下界', end: '末地' },
+  raceGlow: { human: '#7bd88f', calamity: '#ff7a68', nether: '#c77dff', end: '#6ec6ff' },   // 种族高亮色（UI 徽标/标签）
 
   ideologyEffects: {
     shanrang: { stability: 1.2, growthRate: 1.0, military: 0.9, diplomacy: 1.2, trade: 1.1, positiveTrait: '平等决策', negativeTrait: '扩张反噬' },
@@ -196,6 +200,27 @@ export const U = {
     t = Math.imul(t ^ (t >>> 13), 0x5bd1e995);
     return ((t ^ (t >>> 15)) >>> 0) / 4294967296;
   },
+  // HSL → hex（文明个性化配色用）
+  hsl(h, s, l) {
+    h = ((h % 360) + 360) % 360; s = U.clamp(s, 0, 1); l = U.clamp(l, 0, 1);
+    const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+    let r, g, b;
+    if (h < 60) { r = c; g = x; b = 0; } else if (h < 120) { r = x; g = c; b = 0; }
+    else if (h < 180) { r = 0; g = c; b = x; } else if (h < 240) { r = 0; g = x; b = c; }
+    else if (h < 300) { r = x; g = 0; b = c; } else { r = c; g = 0; b = x; }
+    const to = (v) => ('0' + Math.round((v + m) * 255).toString(16)).slice(-2);
+    return '#' + to(r) + to(g) + to(b);
+  },
+  // 依据种族色相锚点生成可区分度高的文明色（同族同色带、亮度/色相错开）
+  civColor(race, seq) {
+    const base = CONFIG.raceHue[race] ?? 210;
+    // 黄金角序列展开：色相 ±（0, 17, 34, 51…）——7 连色不重叠
+    const k = seq % 7;
+    const hue = base + [0, 17, -17, 34, -34, 51, -51][k];
+    const s = [0.62, 0.55, 0.68, 0.50, 0.60, 0.52, 0.66][k];
+    const l = [0.56, 0.48, 0.62, 0.44, 0.52, 0.66, 0.40][k];
+    return U.hsl(hue, s, l);
+  },
 };
 let uidCounter = 0;
 
@@ -224,6 +249,7 @@ export const state = {
   civs: [],                 // 存活文明
   civsMap: new Map(),
   nextCivId: 1,
+  raceColorSeq: {},         // 种族配色序列（civs.js 个性化配色用）
   grid: null,               // world.js 负责构建
 
   relations: new Map(),     // "a:b" -> rel

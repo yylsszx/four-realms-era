@@ -1,0 +1,7 @@
+# Cloudflare Pages 部署忽略清单（语法同 .gitignore）
+# —— 训练管线是开发工件，网站运行只需要 js/ + css/ + models/(bin/json) ——
+training/
+docs/
+README.md
+wrangler.toml
+assetsignore

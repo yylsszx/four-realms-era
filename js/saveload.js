@@ -109,6 +109,10 @@ export function deserialize(data) {
     penTarget: unb64(gd.penTarget, Int16Array),
     fertility: null, claimable: 0,
   };
+  // 高程不在存档内（纯渲染用途）→ 依地形类型合成 + 平滑，保证旧档兼容
+  grid.elevation = new Float32Array(grid.n);
+  const TERRAIN_E = [0.36, 0.50, 0.64, 0.86, 0.18, 0.74];
+  for (let i = 0; i < grid.n; i++) grid.elevation[i] = TERRAIN_E[grid.terrain[i]] + (U.hash(i) - 0.5) * 0.04;
   // 重算肥力
   const TERRAIN_F = [1.0, 0.7, 0.5, 0.2, 0.0, 0.15];
   const RES_F = [0, 0.8, 0.3, 0.25, 0.2];

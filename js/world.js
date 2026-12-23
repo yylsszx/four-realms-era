@@ -5,12 +5,12 @@
 import { state, CONFIG, U, Rng } from './core.js';
 
 export const TERRAIN = [
-  { key: 'plain',    name: '平原', fertility: 1.0, defense: 1.0, cost: 1.0, color: '#0e1410' },
-  { key: 'forest',   name: '森林', fertility: 0.7, defense: 1.25, cost: 1.2, color: '#0a1a12' },
-  { key: 'hills',    name: '丘陵', fertility: 0.5, defense: 1.45, cost: 1.4, color: '#15120d' },
-  { key: 'mountain', name: '山脉', fertility: 0.2, defense: 1.9, cost: 2.2, color: '#1a1a1e' },
-  { key: 'water',    name: '水域', fertility: 0.0, defense: 1.0, cost: Infinity, color: '#081019' },
-  { key: 'desert',   name: '荒漠', fertility: 0.15, defense: 1.1, cost: 1.6, color: '#1a160d' },
+  { key: 'plain',    name: '平原', fertility: 1.0, defense: 1.0, cost: 1.0, color: '#33371f' },
+  { key: 'forest',   name: '森林', fertility: 0.7, defense: 1.25, cost: 1.2, color: '#1d3a26' },
+  { key: 'hills',    name: '丘陵', fertility: 0.5, defense: 1.45, cost: 1.4, color: '#39301c' },
+  { key: 'mountain', name: '山脉', fertility: 0.2, defense: 1.9, cost: 2.2, color: '#3c4048' },
+  { key: 'water',    name: '水域', fertility: 0.0, defense: 1.0, cost: Infinity, color: '#12283f' },
+  { key: 'desert',   name: '荒漠', fertility: 0.15, defense: 1.1, cost: 1.6, color: '#4d3f1e' },
 ];
 export const T_PLAIN = 0, T_FOREST = 1, T_HILLS = 2, T_MOUNTAIN = 3, T_WATER = 4, T_DESERT = 5;
 
@@ -33,6 +33,7 @@ export function buildWorld(width, height, seed, terrainScale = 0.6, richness = 1
     cols, rows, cellSize, w: cols * cellSize, h: rows * cellSize, n,
     owner: new Int16Array(n),          // 0 = 无主, 否则文明id
     terrain: new Uint8Array(n),
+    elevation: new Float32Array(n),    // 地形高程（渲染山体阴影用）
     resource: new Uint8Array(n),
     loyalty: new Float32Array(n),      // 每格忠诚度
     occPhase: new Uint8Array(n),      // 0=本土 1=军管 2=过渡 3=归化
@@ -71,7 +72,7 @@ function fbm(rng, x, y, octaves) {
 
 function genTerrain(grid, seed, scale) {
   const rng = new Rng(seed);
-  const { cols, rows, terrain } = grid;
+  const { cols, rows, terrain, elevation } = grid;
   const o1 = 3.2 * scale + 0.8, o2 = 6.5 * scale + 1.5;
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
@@ -80,6 +81,7 @@ function genTerrain(grid, seed, scale) {
       const e2 = fbm(rng, (x / cols) * o2 + 97.1, (y / rows) * o2 * 0.75 + 53.9, 3);
       const edge = edgeFalloff(x, y, cols, rows); // 边缘抬升为山地，形成天然屏障
       const e = e1 * 0.72 + e2 * 0.28 + edge * 0.16;
+      elevation[i] = e;                    // 保留高程 → 烘焙时做山体阴影
       let t;
       if (e < 0.30) t = T_WATER;
       else if (e < 0.38) t = T_PLAIN;

@@ -14,9 +14,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 站点运行只需要 html/css/js/models；training/、docs/ 等开发工件
+      # 不入部署（且训练数据可超 Cloudflare 单文件 25 MiB 上限）
+      - name: Assemble site staging
+        run: |
+          mkdir -p site
+          cp -r index.html css js models site/
+          cp .assetsignore site/ || true
+
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy . --project-name=four-realms-era --branch=main --commit-dirty=true
+          workingDirectory: site
+          command: pages deploy . --project-name=four-realms-era --branch=main
