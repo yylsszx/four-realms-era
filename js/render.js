@@ -564,6 +564,7 @@ function drawArmies() {
   const viewW = cam.vw / cam.zoom, viewH = cam.vh / cam.zoom;
   const zoom = cam.zoom;
   const lite = zoom < 0.62;   // 远景简画：小色点
+  const pills = [];          // 兵力徽标批（屏幕空间统一绘制）
 
   for (const a of armies) {
     const cx = a.px ?? (cellX(a.cell) + 0.5) * cs;
@@ -638,21 +639,9 @@ function drawArmies() {
       ctx.fillText('⚔', cx + 9, cy - 11);
     }
 
-    // 兵力徽标（药丸，屏幕空间字号 → 缩放不变可读）
+    // 兵力徽标（药丸）→ 先收集，循环后一次性切屏幕空间批量绘制（免 transform 抖动）
     const sp = worldToScreen(cx + 4.5, cy + 2.5);
-    const dpr = mainCanvas._dpr || 1;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const label = String(Math.round(a.size));
-    ctx.font = '600 9px "PingFang SC", "Microsoft YaHei", sans-serif';
-    const tw = ctx.measureText(label).width;
-    ctx.globalAlpha = 0.88;
-    ctx.fillStyle = 'rgba(8,11,16,0.92)';
-    roundRect(ctx, sp.x - tw / 2 - 3, sp.y - 5, tw + 6, 11, 2.5);
-    ctx.fill();
-    ctx.fillStyle = moraleColor(a.morale);
-    ctx.fillText(label, sp.x - tw / 2, sp.y + 3.5);
-    ctx.globalAlpha = 1;
-    cameraTransform(dpr);   // 恢复世界变换
+    pills.push({ x: sp.x, y: sp.y, label: String(Math.round(a.size)), color: moraleColor(a.morale) });
 
     // 围攻指示：正在攻格 → 目标格红虚线进度弧
     if (a.mission === 'advance' && a.target >= 0 && state.gameTime - (a._battleFlash || -9) <= 3) {
@@ -664,6 +653,25 @@ function drawArmies() {
       ctx.beginPath(); ctx.arc(tx, ty, tcs * 0.52, 0, Math.PI * 2); ctx.stroke();
       ctx.setLineDash([]);
     }
+  }
+
+  // ── 批量绘制兵力徽标（单次屏幕空间切换） ──
+  if (pills.length) {
+    const dpr = mainCanvas._dpr || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = '600 9px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.globalAlpha = 0.88;
+    for (const pill of pills) {
+      const tw = ctx.measureText(pill.label).width;
+      ctx.fillStyle = 'rgba(8,11,16,0.92)';
+      roundRect(ctx, pill.x - tw / 2 - 3, pill.y - 5, tw + 6, 11, 2.5);
+      ctx.fill();
+      ctx.fillStyle = pill.color;
+      ctx.fillText(pill.label, pill.x - tw / 2, pill.y + 3.5);
+    }
+    ctx.globalAlpha = 1;
+    cameraTransform(dpr);   // 恢复世界变换
   }
 }
 

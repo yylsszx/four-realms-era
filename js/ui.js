@@ -10,7 +10,7 @@ import { WONDER_DEFS, wondersOf } from './wonders.js';
 import { hoverInfo } from './render.js';
 import { centerOnCell, cam } from './camera.js';
 import { currentStrategy } from './ai.js';
-import { armyAtCell, commandArmy, armyById } from './armies.js';
+import { armyAtCell, commandArmy, armyById, ARMY_CFG } from './armies.js';
 import { NameNeural } from './name_neural.js';
 import { drawTrend } from './charts.js';
 
@@ -310,8 +310,10 @@ function renderOverview(civ) {
   const memes = state.memes.filter(m => m.hosts.has(civ.id));
   const avgLoy = Math.round((civ._avgLoyalty || 0) * 100);
   const strat = currentStrategy(civ);
+  const wsLine = civ._fromWorkshop ? kv('出身', '<span style="color:#d4a843">✦ 工坊出品</span>' + workshopTraitText(civ.workshopMods)) : '';
   return `
     <div style="text-align:center;margin-bottom:6px"><span class="stage-indicator stage-${['gather','agri','industry','info','eco','stellar'][civ.stage]}">${stage.icon} ${stage.name}</span></div>
+    ${wsLine}
     ${strat ? kv('当前国策', `<span style="color:${strat.color}">${strat.icon} ${strat.name}</span> <span class="muted small">${strat.desc}</span>`) : ''}
     ${next ? kv('时代演进', `${stageP >= 0 ? Math.round(stageP * 100) : 0}%`, '') + bar(Math.max(0, stageP)) : kv('时代演进', '已至巅峰', 'good')}
     ${kv('人口', U.fmtPop(civ.population) + ` / ${U.fmtPop(civ.popCap)}`)}
@@ -491,6 +493,17 @@ function renderMilitary(civ) {
     ${renderArmiesBlock(civ)}`;
 }
 
+// 工坊文明特性摘要（概览页出身行）
+const WS_TRAIT_NAMES = { military: '军事', economy: '经济', techRate: '科技', growth: '增长', stability: '稳定', diplomacy: '外交', culture: '文化' };
+function workshopTraitText(traits) {
+  if (!traits) return '';
+  const parts = [];
+  for (const [k, v] of Object.entries(traits)) {
+    if (v) parts.push(`${WS_TRAIT_NAMES[k] || k}${v > 0 ? '+' : ''}${Math.round(v * 100)}%`);
+  }
+  return parts.length ? ` <span class="muted small">${parts.join(' · ')}</span>` : '';
+}
+
 // ── 集团军（v5 可视军队系统）──
 const MISSION_LABEL = { advance: '推进', defend: '驻防', retreat: '溃退', garrison: '待命' };
 function renderArmiesBlock(civ) {
@@ -499,7 +512,7 @@ function renderArmiesBlock(civ) {
   }
   const mine = state.armies.filter(a => a.civ === civ.id);
   if (!mine.length) return `<div class="empty-hint" style="margin-top:8px">尚无集团军（宣战后自动誓师）</div>`;
-  return `<div class="small muted" style="margin-top:10px">— 集团军（${mine.length}/${4}） —</div>` +
+  return `<div class="small muted" style="margin-top:10px">— 集团军（${mine.length}/${ARMY_CFG.maxPerCiv}） —</div>` +
     mine.map(a => {
       const sel = state.selectedArmyId === a.id;
       return `<div class="faction-item ${sel ? 'war' : ''}" style="${sel ? 'outline:1px dashed rgba(255,255,255,0.5)' : ''}">

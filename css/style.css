@@ -322,7 +322,7 @@ select:focus, input:focus, textarea:focus { outline: none; border-color: rgba(21
 .trend-canvas { width: 100%; height: 46px; display: block; border-radius: 4px; background: rgba(8, 11, 16, 0.5); border: 1px solid rgba(140,158,190,0.08); }
 
 /* ── 事件日志 ── */
-#eventEntries { overflow-y: auto; flex: 1 1 auto; min-height: 40px; }
+#eventEntries { overflow-y: auto; flex: 1 1 auto; min-height: 40px; padding-bottom: 8px; scroll-padding-bottom: 8px; }
 .event-entry {
   margin: 3px 0; padding: 3px 0 3px 8px;
   border-left: 2px solid transparent;

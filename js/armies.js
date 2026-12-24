@@ -87,7 +87,7 @@ function armyName(civ) {
   return `${base}${ORDINALS[Math.min(cnt, ORDINALS.length - 1)]}军`;
 }
 
-function musterForWar(civId, enemyId, count) {
+function musterForWar(civId, enemyId, count, quiet = false) {
   const civ = state.civsMap.get(civId), enemy = state.civsMap.get(enemyId);
   if (!civ || !enemy || civ.isDeleted || enemy.isDeleted) return 0;
   if (!relOf(civId, enemyId)?.war) return 0;
@@ -127,8 +127,11 @@ function musterForWar(civId, enemyId, count) {
     state.armies.push(army);
     made++;
   }
-  if (made) {
+  if (made && !quiet) {
     addEvent(`${civ.name} 于都城誓师，${armyName(civ)}开赴前线`, civ.color, 'war');
+  } else if (made && quiet && rng.chance(0.25)) {
+    // 周期性补充兵员：四分之一的概率播报（保留战报风味，不刷屏）
+    addEvent(`${civ.name} 增派 ${made} 军驰援前线`, civ.color, 'war');
   }
   return made;
 }
@@ -283,14 +286,14 @@ export function armiesTick() {
   const g = state.grid;
   const t = state.gameTime;
 
-  // ── 征募补充（战争持续则续兵） ──
+  // ── 征募补充（战争持续则续兵；静默模式防播报刷屏） ──
   if (t % ARMY_CFG.musterEvery === 0) {
     for (const civ of state.civs) {
       if (civ.isDeleted || civ.overlord) continue;
       const wars = warsOf(civ.id);
       if (!wars.length) continue;
       for (const w of wars) {
-        if (rng.chance(0.5)) musterForWar(civ.id, w.enemy, 1);
+        if (rng.chance(0.5)) musterForWar(civ.id, w.enemy, 1, true);
       }
     }
   }
