@@ -5,28 +5,22 @@ import { CONFIG, state, U, Rng, rng, addEvent, chronicle, Bus } from './core.js'
 import { TERRAIN, RES, idx, cellX, cellY, cellCenter, setOwner, nearestCivDist, worldStats, Bus_setDirty } from './world.js';
 import { allDefensive } from './warfare.js';
 import { wonderModsFor, isGlobalWonderActive } from './wonders.js';
+import { NAME_POOLS, IDEO_SUFFIX } from './name_data.js';
+import { nnCivName } from './name_neural.js';
 
 // ─────────────────────────── 命名 ───────────────────────────
-const NAME_POOLS = {
-  human: ['夏', '华', '唐', '燕', '秦', '宋', '楚', '越', '吴', '凉', '晋', '陈', '卫', '梁', '齐', '周', '郑', '蔡', '徐', '邓', '韩', '赵', '魏', '曾', '田', '白', '云', '苍', '临', '岚'],
-  calamity: ['焚', '噬', '殇', '烬', '蚀', '戮', '裂', '怖', '煞', '疫', '堕', '狂', '荒', '劫', '凶', '枭', '狱', '屠', '溃', '黯'],
-  nether: ['幽', '冥', '暗', '渊', '影', '夜', '雾', '梦', '魅', '虚', '玄', '寂', '沉', '瞑', '眠', '晦', '蚀', '灵', '蜃', '墨'],
-  end: ['末', '星', '界', '穹', '宇', '辰', '极', '恒', '遥', '暮', '晨', '曦', '皓', '霄', '寰', '临', '昭', '衍', '泯', '归'],
-};
-const IDEO_SUFFIX = {
-  shanrang: ['贤盟', '禅盟', '公盟', '德邦'],
-  shixi: ['王朝', '帝国', '皇朝', '世邦'],
-  shenquan: ['教团', '圣座', '神权国', '祭盟'],
-  buluo: ['部族', '部盟', '荒盟', '氏邦'],
-  gonghe: ['共和国', '共和邦', '民盟', '义邦'],
-};
 const FIG_SURNAME = ['墨', '白', '玄', '洛', '凌', '萧', '叶', '云', '顾', '沈', '韩', '温', '苏', '殷', '闻', '商', '池', '晏', '苍', '商', '黎', '岑'];
 const FIG_GIVEN = ['渊', '衡', '珩', '澈', '简', '昭', '野', '汀', '曜', '岚', '珣', '洵', '照', '迟', '觉', '鸣', '朔', '弦', '知', '和', '予', '章', '徽', '无咎', '青临', '子夜', '南烛', '观澜', '望舒'];
 
+// 国名：神经引擎优先（NameNeural 异步加载完成后启用；旧词池直取作兜底）
 export function genCivName(race, ideology) {
+  const ideo = ideology || rng.pick(CONFIG.ideologies);
+  if (state.nnNaming !== false) {
+    const nn = nnCivName(race, ideo);
+    if (nn) return nn;
+  }
   const pool = NAME_POOLS[race] || NAME_POOLS.human;
   const base = rng.chance(0.35) ? rng.pick(pool) + rng.pick(pool) : rng.pick(pool);
-  const ideo = ideology || rng.pick(CONFIG.ideologies);
   const suffix = rng.pick(IDEO_SUFFIX[ideo] || ['国']);
   return base + suffix;
 }
@@ -216,6 +210,17 @@ export function collectMods(civ) {
   }
   // 黄金时代加成
   if (civ.goldenAge > 60) { m.economy += 0.12; m.culture += 0.1; }
+  // 创造工坊特性（v5）：文明 mod 的永久乘/加成
+  if (civ.workshopMods) {
+    const w = civ.workshopMods;
+    if (w.military) m.military += w.military;
+    if (w.economy) m.economy += w.economy;
+    if (w.techRate) m.techRate += w.techRate;
+    if (w.growth) m.growth += w.growth;
+    if (w.stability) m.stability += w.stability;
+    if (w.diplomacy) m.diplomacy += w.diplomacy;
+    if (w.culture) m.culture += w.culture;
+  }
   // 伟业奇观（v4）：已建成的伟业给予永久加成
   wonderModsFor(civ, m);
   // 战争疲劳惩罚

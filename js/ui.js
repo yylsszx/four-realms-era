@@ -8,8 +8,10 @@ import { relOf, relLabel, treatiesOf, warsOf } from './diplomacy.js';
 import { WAR_DOCTRINES, WAR_GOALS, doctrineOf, warGoalOf } from './warfare.js';
 import { WONDER_DEFS, wondersOf } from './wonders.js';
 import { hoverInfo } from './render.js';
-import { centerOnCell } from './camera.js';
+import { centerOnCell, cam } from './camera.js';
 import { currentStrategy } from './ai.js';
+import { armyAtCell, commandArmy, armyById } from './armies.js';
+import { NameNeural } from './name_neural.js';
 import { drawTrend } from './charts.js';
 
 let $ = (id) => document.getElementById(id);
@@ -45,6 +47,43 @@ export function initUI() {
   });
 
   Bus.on('selectCiv', (id) => { syncSelectionUI(); });
+
+  // ── v5 集团军：地图点选 / 军令下达 / 面板按钮代理 ──
+  Bus.on('mapClick', ({ cell, command }) => {
+    if (command && state.commandMode) {
+      const ok = commandArmy(state.commandMode, cell);
+      state.commandMode = null;           // 无论成败，单次军令后退出
+      Bus.emit('commandDone', ok);
+      refreshCivPanel(true);
+      return;
+    }
+    if (cell >= 0 && state.armySystem?.enabled) {
+      const army = armyAtCell(cell);
+      if (army) {
+        state.selectedArmyId = army.id;
+        state.selectedCivId = army.civ;   // 联动选中其文明（打开情报面板）
+        syncSelectionUI();
+        return;
+      }
+    }
+    state.selectedArmyId = null;
+  });
+  $('militaryTab').addEventListener('click', (e) => {
+    const cmdBtn = e.target.closest('[data-armycmd]');
+    if (cmdBtn) {
+      state.commandMode = +cmdBtn.dataset.armycmd;
+      addEvent(`军令待发：点击地图指定 ${armyById(state.commandMode)?.name || '集团军'} 的目标`, '#d4a843', 'war');
+      return;
+    }
+    const focusBtn = e.target.closest('[data-armyfocus]');
+    if (focusBtn) {
+      const a = armyById(+focusBtn.dataset.armyfocus);
+      if (a) centerOnCell(a.cell, Math.max(2.2, cam.zoom));
+      return;
+    }
+  });
+  Bus.on('commandDone', (ok) => addEvent(ok ? '军令已传达' : '军令被驳回', ok ? '#d4a843' : '#7a828c', 'war'));
+
 
   // 事件日志
   Bus.on('event', (ev) => appendEventEntry(ev));
@@ -448,7 +487,33 @@ function renderMilitary(civ) {
     ${kv('胜/负', civ.stats.battlesWon + ' / ' + civ.stats.battlesLost)}
     ${kv('拓土/失土', civ.stats.cellsTaken + ' / ' + civ.stats.cellsLost)}
     ${kv('宣战次数', civ.stats.wars)}
-    <div class="small muted" style="margin-top:6px">学说由决策 AI 依战局选换：军力与战果领先时倾向闪击/围攻；劣势转守御或游击。和约条款依战争目标与战果自动拟定。</div>`;
+    <div class="small muted" style="margin-top:6px">学说由决策 AI 依战局选换：军力与战果领先时倾向闪击/围攻；劣势转守御或游击。和约条款依战争目标与战果自动拟定。</div>
+    ${renderArmiesBlock(civ)}`;
+}
+
+// ── 集团军（v5 可视军队系统）──
+const MISSION_LABEL = { advance: '推进', defend: '驻防', retreat: '溃退', garrison: '待命' };
+function renderArmiesBlock(civ) {
+  if (!state.armySystem?.enabled) {
+    return `<div class="small muted" style="margin-top:10px">◇ 集团军系统未开启 —— 可在天机阁（开发者模式）「实验特性」中启用「可视军队系统」，战火将以战旗与行军呈现。</div>`;
+  }
+  const mine = state.armies.filter(a => a.civ === civ.id);
+  if (!mine.length) return `<div class="empty-hint" style="margin-top:8px">尚无集团军（宣战后自动誓师）</div>`;
+  return `<div class="small muted" style="margin-top:10px">— 集团军（${mine.length}/${4}） —</div>` +
+    mine.map(a => {
+      const sel = state.selectedArmyId === a.id;
+      return `<div class="faction-item ${sel ? 'war' : ''}" style="${sel ? 'outline:1px dashed rgba(255,255,255,0.5)' : ''}">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span>⚑ ${U.esc(a.name)} <span class="muted small">· ${MISSION_LABEL[a.mission] || '待命'}</span></span>
+          <span class="small">${Math.round(a.size)} 兵 · 士气 ${Math.round(a.morale * 100)}%${a.exp > 3 ? ` · 老兵+${a.exp.toFixed(0)}` : ''}</span>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <button class="mini-btn" data-armyfocus="${a.id}">定位</button>
+          <button class="mini-btn" data-armycmd="${a.id}">军令</button>
+        </div>
+      </div>`;
+    }).join('') +
+    `<div class="small muted">军令：点「军令」后点击地图任意格——敌境则挥师征伐，己方则移防驻守。敕令一封，千里转进。</div>`;
 }
 
 // ── 伟业（v4）──

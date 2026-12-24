@@ -1,10 +1,11 @@
 // ═══════════════════════════════════════════════════════════
 // setup.js — 开局设置 / 种族模组校验 / 世界预设 / 启动
 // ═══════════════════════════════════════════════════════════
-import { CONFIG, state, U, Bus } from './core.js';
-import { buildWorld } from './world.js';
+import { CONFIG, state, U, Bus, addEvent } from './core.js';
+import { buildWorld, nearestCivDist } from './world.js';
 import { createCiv, spawnRandomCiv } from './civs.js';
 import { renderSaveSlots, saveToSlot } from './saveload.js';
+import { workshopEnabledCivMods } from './workshop.js';
 
 let $ = (id) => document.getElementById(id);
 
@@ -146,6 +147,12 @@ export function startNewGame(opts) {
 
   // 初始文明
   for (let i = 0; i < opts.initialCivs; i++) spawnRandomCiv();
+  // ── 创造工坊（v5）：启用的文明 mod 注入开局 ──
+  if (typeof workshopEnabledCivMods === 'function') {
+    for (const mod of workshopEnabledCivMods()) {
+      spawnWorkshopCiv(mod);
+    }
+  }
   if (!state.civs.length) { // 兜底
     createCiv({ cellIdx: findAnyFree() });
   }
@@ -161,9 +168,41 @@ function findAnyFree() {
   return 0;
 }
 
+// 工坊文明落地：随机空地 + 自定义名/种族/政体/颜色/特性（v5）
+function spawnWorkshopCiv(mod) {
+  const tries = 40;
+  let spot = -1;
+  for (let t = 0; t < tries; t++) {
+    const cx = 2 + Math.floor(Math.random() * (state.grid.cols - 4));
+    const cy = 2 + Math.floor(Math.random() * (state.grid.rows - 4));
+    const i = cy * state.grid.cols + cx;
+    if (state.grid.terrain[i] === 4 || state.grid.owner[i] !== 0) continue;
+    if (nearestCivDist(i) < 5) continue;
+    spot = i; break;
+  }
+  if (spot < 0) spot = findAnyFree();
+  const civ = createCiv({
+    cellIdx: spot,
+    race: mod.race,
+    ideology: mod.ideology,
+    name: mod.name,
+    color: mod.color,
+  });
+  if (civ) {
+    civ.workshopMods = { ...(mod.traits || {}) };
+    civ._fromWorkshop = mod.id;
+    Bus.emit('civBorn', civ);
+    addEvent(`工坊文明「${civ.name}」降临四界`, mod.color || '#d4a843', 'gold', true);
+  }
+  return civ;
+}
+
 export function resetState() {
   const dyn = state.dynamic;
   state.gameTime = 0;
+  state.armies = [];                                   // v5 集团军随世界重置
+  state.armySystem = { enabled: false, nextId: 1 };
+  state.commandMode = null;
   state.civs = [];
   state.civsMap.clear();
   state.nextCivId = 1;

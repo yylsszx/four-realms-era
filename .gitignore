@@ -12,3 +12,6 @@ training/data/
 
 # 本地临时
 tmp/
+
+# 国名语料（可再生：node training/gen_name_corpus.mjs，固定种子确定性生成）
+training/corpus_names.jsonl

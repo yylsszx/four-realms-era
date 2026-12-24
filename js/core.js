@@ -284,6 +284,12 @@ export const state = {
   devRates: { expansion: 5, attackFrequency: 8 },   // 天机阁滑杆（相对默认值的倍率基准）
   tradeRoutes: [],          // 贸易路线（diplomacy 重建）
 
+  // ── v5 ──
+  armies: [],               // 可视集团军（armies.js；开发者模式开启后才有实体）
+  armySystem: { enabled: false, nextId: 1 },
+  nnNaming: true,           // 神经国名引擎（开发者模式可关；关闭后回旧词池）
+  commandMode: null,        // 军令模式：{armyId}（点选军队后点地下达目标）
+
   toastQueue: [],
   lastAutosave: 0,
   warnings: 0,

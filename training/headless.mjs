@@ -30,6 +30,7 @@ import { civsEconomyTick, purgeDeleted, coloniesTick, figuresTick } from '../js/
 import { loyaltyTick, fragmentationCheck, cultureTick } from '../js/loyalty.js';
 import { aiTick, AI, setTelemetry } from '../js/ai.js';
 import { militaryTick, occupationTick, checkAnnexations } from '../js/military.js';
+import { armiesTick, initArmies } from '../js/armies.js';
 import { diplomacyTick, updateContacts } from '../js/diplomacy.js';
 import { pressureTick, techWaveTick, cycleTick, issueTick, memeticsTick, riftsTick, snapshotTick, randomEventsTick, dominanceTick } from '../js/global.js';
 import { wondersTick } from '../js/wonders.js';
@@ -40,6 +41,7 @@ function doTick() {
   civsEconomyTick();
   loyaltyTick();
   aiTick();
+  armiesTick();   // v5 可视集团军
   militaryTick();
   occupationTick();
   diplomacyTick();
@@ -81,11 +83,14 @@ export function runGame(opts = {}) {
     width = 1200, height = 800, civs = 5,
     richness = 1.0, freq = 1.0, terrain = 0.6,
     turns = 2800, backend = 'qtable',
+    armies = false,
     telemetry = null, everyTurn = null,
   } = opts;
 
   startNewGame({ seed, width, height, initialCivs: civs, richness, eventFrequency: freq, terrain, raceMods: null });
   AI.backend = backend;
+  initArmies();   // v5 Bus 挂接（宣战动员等）
+  if (armies) state.armySystem.enabled = true;
 
   // 挂遥测（collect.mjs 用）
   if (telemetry) setTelemetry(telemetry);

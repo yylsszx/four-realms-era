@@ -7,6 +7,7 @@ import { CONFIG, state, U, Bus, rng } from './core.js';
 import { TERRAIN, RES, RES_INFO, T_WATER, cellX, cellY, setDirtySink } from './world.js';
 import { centroid, borderCells } from './civs.js';
 import { cam, screenToCell, worldToScreen, centerOnCell } from './camera.js';
+import { armyRenderTick } from './armies.js';
 import { WONDER_DEFS } from './wonders.js';
 
 let mainCanvas, ctx, miniCanvas, mctx;
@@ -368,6 +369,7 @@ export function render(dtMs) {
   const dpr = mainCanvas._dpr || 1;
 
   flushDirty();
+  if (state.armySystem?.enabled) armyRenderTick();   // v5 集团军像素坐标缓动
 
   // 背景：必须在相机变换之前、以屏幕空间全屏清除。
   // 否则 fillRect 会落在世界坐标系里，平移/缩放时画布边缘覆盖不到 → 旧帧残留形成残影。
@@ -394,6 +396,7 @@ export function render(dtMs) {
   drawRifts();
   drawColonies();
   drawWonders();
+  drawArmies();
   drawEffects();
   drawSelection();
   drawCapitalsAndLabels(dpr);
@@ -551,6 +554,121 @@ function drawWonders() {
       ctx.fillText(def.icon, cx, cy);
     }
   }
+}
+
+// ── 集团军（v5 可视军队）：燕尾战旗 + 兵力徽标 + 状态特效 ──
+function drawArmies() {
+  const armies = state.armies;
+  if (!state.armySystem?.enabled || !armies || !armies.length) return;
+  const cs = state.grid.cellSize;
+  const viewW = cam.vw / cam.zoom, viewH = cam.vh / cam.zoom;
+  const zoom = cam.zoom;
+  const lite = zoom < 0.62;   // 远景简画：小色点
+
+  for (const a of armies) {
+    const cx = a.px ?? (cellX(a.cell) + 0.5) * cs;
+    const cy = a.py ?? (cellY(a.cell) + 0.5) * cs;
+    if (cx < cam.x - viewW / 2 - 24 || cx > cam.x + viewW / 2 + 24 ||
+        cy < cam.y - viewH / 2 - 24 || cy > cam.y + viewH / 2 + 24) continue;
+    const civ = state.civsMap.get(a.civ);
+    if (!civ) continue;
+    const bob = Math.sin(now * 0.004 + a.id * 1.7) * 0.9;   // 行军起伏
+    const recentBattle = state.gameTime - (a._battleT || -9) <= 2;
+
+    if (lite) {
+      ctx.fillStyle = civ.color;
+      ctx.beginPath(); ctx.arc(cx, cy - 2, 1.8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(8,10,14,0.8)'; ctx.lineWidth = 0.6; ctx.stroke();
+      continue;
+    }
+
+    // 选中态：白色流动虚线环
+    if (state.selectedArmyId === a.id) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 3]);
+      ctx.lineDashOffset = -(now * 0.02) % 7;
+      ctx.beginPath(); ctx.arc(cx, cy - 2, 10 + Math.sin(now * 0.005) * 1.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+
+    // 战斗闪光：刚接战的白热环
+    if (recentBattle) {
+      const k = 1 - (state.gameTime - a._battleT) / 2;
+      ctx.fillStyle = `rgba(255,240,220,${0.35 * k})`;
+      ctx.beginPath(); ctx.arc(cx, cy - 4, 9 + (1 - k) * 6, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // 旗杆
+    ctx.strokeStyle = 'rgba(10,12,16,0.85)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + 5);
+    ctx.lineTo(cx, cy - 12);
+    ctx.stroke();
+    // 旗杆顶珠（文明色亮珠）
+    ctx.fillStyle = U.shade(civ.color, 0.35);
+    ctx.beginPath(); ctx.arc(cx, cy - 12.5, 1.1, 0, Math.PI * 2); ctx.fill();
+
+    // 燕尾战旗（微起伏 + 轻微迎风摆动）
+    const wave = Math.sin(now * 0.003 + a.id * 0.9) * 0.6 + bob * 0.4;
+    ctx.beginPath();
+    ctx.moveTo(cx + 0.5, cy - 11.5);
+    ctx.lineTo(cx + 8.5 + wave * 0.4, cy - 9.2 + wave);
+    ctx.lineTo(cx + 5.2, cy - 7.6 + wave);
+    ctx.lineTo(cx + 8.5 + wave * 0.4, cy - 6.0 + wave);
+    ctx.lineTo(cx + 0.5, cy - 3.6);
+    ctx.closePath();
+    ctx.fillStyle = civ.color;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(8,10,14,0.85)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+
+    // 状态角标：溃退 ↓ / 驻防 ⌂ / 会战 ⚔（旗右上）
+    if (a.mission === 'retreat') {
+      ctx.fillStyle = '#ff5555';
+      ctx.beginPath();
+      ctx.moveTo(cx + 3, cy - 13.5); ctx.lineTo(cx + 6, cy - 10.5); ctx.lineTo(cx + 0, cy - 10.5);
+      ctx.closePath(); ctx.fill();
+    } else if (recentBattle) {
+      ctx.fillStyle = '#ffd7a0';
+      ctx.font = '600 6px sans-serif';
+      ctx.fillText('⚔', cx + 9, cy - 11);
+    }
+
+    // 兵力徽标（药丸，屏幕空间字号 → 缩放不变可读）
+    const sp = worldToScreen(cx + 4.5, cy + 2.5);
+    const dpr = mainCanvas._dpr || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const label = String(Math.round(a.size));
+    ctx.font = '600 9px "PingFang SC", "Microsoft YaHei", sans-serif';
+    const tw = ctx.measureText(label).width;
+    ctx.globalAlpha = 0.88;
+    ctx.fillStyle = 'rgba(8,11,16,0.92)';
+    roundRect(ctx, sp.x - tw / 2 - 3, sp.y - 5, tw + 6, 11, 2.5);
+    ctx.fill();
+    ctx.fillStyle = moraleColor(a.morale);
+    ctx.fillText(label, sp.x - tw / 2, sp.y + 3.5);
+    ctx.globalAlpha = 1;
+    cameraTransform(dpr);   // 恢复世界变换
+
+    // 围攻指示：正在攻格 → 目标格红虚线进度弧
+    if (a.mission === 'advance' && a.target >= 0 && state.gameTime - (a._battleFlash || -9) <= 3) {
+      const tcs = cs;
+      const tx = (cellX(a.target) + 0.5) * tcs, ty = (cellY(a.target) + 0.5) * tcs;
+      ctx.strokeStyle = 'rgba(232,82,82,0.85)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([3, 2.5]);
+      ctx.beginPath(); ctx.arc(tx, ty, tcs * 0.52, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+}
+
+function moraleColor(m) {
+  return m > 0.65 ? '#e8f2e2' : m > 0.42 ? '#f2e2b8' : '#ff9d8a';
 }
 
 function drawEffects() {
@@ -755,6 +873,14 @@ export function renderMinimap(force) {
     data[p] = r; data[p + 1] = gg; data[p + 2] = b; data[p + 3] = 255;
   }
   mctx.putImageData(img, 0, 0);
+  // v5 集团军亮点（1px，文明色；会战中白色闪烁）
+  if (state.armySystem?.enabled && state.armies?.length) {
+    for (const a of state.armies) {
+      const cx = cellX(a.cell), cy = cellY(a.cell);
+      mctx.fillStyle = (state.gameTime - (a._battleT || -9) <= 2) ? '#ffffff' : (state.civsMap.get(a.civ)?.color || '#fff');
+      mctx.fillRect(cx - 1, cy - 1, 2, 2);
+    }
+  }
   // 视口框
   mctx.strokeStyle = 'rgba(255,255,255,0.95)';
   mctx.lineWidth = 1.6;

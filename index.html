@@ -39,6 +39,13 @@
       <textarea id="modText" spellcheck="false"></textarea>
       <div class="mod-hint" id="modHint">提示：可修改各族数值。缺失字段将自动以默认值补全。</div>
     </div>
+    <div class="setup-section">
+      <h3>◈ 创造工坊</h3>
+      <div class="workshop-entry">
+        <span id="workshopEntryHint" class="small">自制文明与世界设定将加入开局</span>
+        <button class="workshop-open-chip" id="setupWorkshopBtn" type="button">✦ 打开创造工坊</button>
+      </div>
+    </div>
     <div class="setup-section setup-intro">
       <h3>◈ 世界观</h3>
       <p>四界交汇之地——<span class="race-human">人类</span>、<span class="race-calamity">灾厄</span>、<span class="race-nether">下界</span>、<span class="race-end">末地</span>四大种族并起，禅让、世袭、神权、部落、共和五种政体轮回更替。疆域易主、文明兴灭、模因传播、技术浪潮席卷全球……而您，执掌天机阁，握有因果律之力。</p>
@@ -131,6 +138,7 @@
       <button id="dynamicControlsBtn">动态调节</button>
       <button id="playerActionBtn">文明行动</button>
       <button id="saveLoadBtn">存档/读档</button>
+      <button id="workshopBtn" title="创造工坊：文明 / 世界 mod 制作与分享">创造工坊</button>
       <button id="scanlineBtn" title="切换扫描线特效">显像管</button>
     </div>
     <div class="entropy-wrap">
@@ -179,6 +187,12 @@
         <option value="tech_share">科技共享</option><option value="resource_aid">资源援助</option>
         <option value="cultural_exchange">文化交流</option><option value="economic_union">经济同盟</option>
       </select>
+    </div>
+    <div class="target-selection" style="margin-top:6px">
+      <label>实验特性（v5）</label>
+      <label class="dev-toggle"><input type="checkbox" id="armySystemToggle"> 可视军队系统（战旗集团军 · 征募/行军/野战/围攻）</label>
+      <label class="dev-toggle"><input type="checkbox" id="nnNamingToggle" checked> 神经国名引擎（GRU 字符模型 · 关闭则用旧词池）</label>
+      <div class="small muted" id="nnNamingStatus" style="margin-top:3px">命名引擎：加载中…</div>
     </div>
     <div class="slider-container"><label for="weakenPercent">削弱百分比：<span id="weakenPercentValue">50%</span></label><input type="range" id="weakenPercent" min="0" max="100" value="50"></div>
     <div class="slider-container"><label for="expansionRate">扩张速度：<span id="expansionRateValue">5</span></label><input type="range" id="expansionRate" min="1" max="10" value="5"></div>

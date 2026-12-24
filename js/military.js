@@ -7,6 +7,7 @@ import { civStrength, borderCells, killCiv } from './civs.js';
 import { relOf, warsOf, relocateCapital, hasTreaty } from './diplomacy.js';
 import { doctrineOf, doctrineBattleMods, guerrillaAftermath, warGoalOf, DOCTRINE_IDX } from './warfare.js';
 import { spawnEffect } from './render.js';
+import { armyGarrisonBonus, civHasActiveFieldArmy } from './armies.js';
 
 const A = CONFIG.attackSystem;
 const _nb = new Array(4);
@@ -47,6 +48,13 @@ export function militaryTick() {
     if ((civ.id + state.gameTime) % 3 !== 0) continue; // 每文明每3回合决策一次
     const wars = warsOf(civ.id);
     if (!wars.length) continue;
+    // 可视军队系统（v5）：有现役野战军迎敌的文明，其进攻由军队层执行；
+    // 抽象引擎只兜底无军/无法抵达的战争（跨海、征募中等）
+    let warsForAbstract = wars;
+    if (state.armySystem?.enabled) {
+      warsForAbstract = wars.filter(w => !civHasActiveFieldArmy(civ.id, w.enemy));
+      if (!warsForAbstract.length) continue;
+    }
     const mods = civ._mods || {};
     // 学说 × 战争目标 → 进攻频率调制（守势/惩戒性战争更少主动进攻）
     let docFreq = 1, goalFreq = 1;
@@ -64,7 +72,7 @@ export function militaryTick() {
         freq * state.mods.eventFrequency * 0.5 * docFreq * goalFreq)) ||
       (docFreq * goalFreq < 0.5 ? 1 : 0));
     for (let k = 0; k < nAttacks && budget > 0; k++) {
-      if (executeWarTurn(civ, wars)) budget--;
+      if (executeWarTurn(civ, warsForAbstract)) budget--;
     }
   }
 }
@@ -101,10 +109,21 @@ function executeWarTurn(civ, wars) {
     target = bestTarget;
   }
   const { enemy, rel } = best;
+  return resolveAttack(civ, enemy, target, { rel });
+}
+
+// ─────────────────────────── 战斗结算（军队层与抽象引擎共用核心） ───────────────────────────
+// v5 提取：armies.js 的集团军与 executeWarTurn 走同一套
+// 攻防算式 / 学说修正 / 疲劳 / 占领三阶段 / 战果与播报，行为完全一致。
+// opts: { rel, viaArmy?: army, desperate?: bool }
+export function resolveAttack(civ, enemy, target, opts = {}) {
+  const rel = opts.rel || relOf(civ.id, enemy.id);
+  if (!rel || !rel.war) return false;
+  const mods = civ._mods || {};
 
   // 我方被夺土地 → 复仇渴望
   const losing = (rel.warScoreB > rel.warScoreA + 3 && rel.a === civ.id) || (rel.warScoreA > rel.warScoreB + 3 && rel.b === civ.id);
-  const desperate = losing && rng.chance(0.4);
+  const desperate = opts.desperate ?? (losing && rng.chance(0.4));
 
   const enemyMods = enemy._mods || {};
   const eCap = enemy.capital.idx;
@@ -113,6 +132,15 @@ function executeWarTurn(civ, wars) {
 
   let ap = attackPower(civ, mods, desperate);
   let dp = defensePower(enemy, enemyMods, target, isCapitalZone);
+  // ── 集团军加成（v5 可视军队层）──
+  const army = opts.viaArmy || null;
+  if (army) {
+    // 野战军压阵：兵力规模 + 士气 + 沙场经验 → 攻势加成（最高 +45%）
+    ap *= 1 + 0.20 * U.clamp(army.size / 100, 0, 1.6) * (0.65 + army.morale * 0.45) + army.exp * 0.006;
+    dp *= armyGarrisonBonus(enemy.id, target);   // 守方驻军在场的防御加成
+  } else if (state.armySystem?.enabled) {
+    dp *= armyGarrisonBonus(enemy.id, target);
+  }
   // ── 学说修正（v4）：攻防算式 / 疲劳增速 / 连锁追击 ──
   const dm = doctrineBattleMods(civ.id, enemy.id, rel, siege);
   ap *= dm.apMul;
@@ -172,11 +200,22 @@ function executeWarTurn(civ, wars) {
         spawnEffect('battle', t2, { color: civ.color, crit: false, siege: false });
       }
     }
+    // 野战军推进：胜则向前压入新夺之地
+    if (army) {
+      army.cell = target;
+      army.path = [];
+      army.morale = U.clamp(army.morale + 0.02, 0.2, 1);
+    }
   } else {
     civ.military.power = Math.max(2, civ.military.power * (1 - 0.028 * A.destructionMultiplier));
     enemy.military.power = Math.max(2, enemy.military.power * (1 - 0.008));
     if (rel.a === enemy.id) rel.warScoreA++; else rel.warScoreB++;
     enemy.stats.battlesWon++; civ.stats.battlesLost++;
+    // 野战军攻挫：士气与兵员受损
+    if (army) {
+      army.morale = U.clamp(army.morale - 0.06, 0.15, 1);
+      army.size = Math.max(8, army.size * (1 - 0.05));
+    }
   }
 
   // 极端疲劳 → 前线哗变风险

@@ -10,6 +10,9 @@ import { randomEmptyCell, setOwner, nearestCivDist, cellX, cellY } from './world
 import { startWonder, boostWonders, pickWonderFor } from './wonders.js';
 import { AI, AI_BACKEND_NAMES } from './ai.js';
 import { Neural } from './ai_neural.js';
+import { setArmySystem } from './armies.js';
+import { NameNeural } from './name_neural.js';
+import { refreshCivPanel } from './ui.js';
 
 let $ = (id) => document.getElementById(id);
 
@@ -19,6 +22,8 @@ export function initTools() {
   initDynamicControls();
   initAIBackendControls();
   initPlayerActions();
+  initExperimentToggles();
+  initWorkshopEntry();
 }
 
 // ─────────────────────────── 面板开关 ───────────────────────────
@@ -75,6 +80,63 @@ function buildCrisisMultiSelect() {
   const box = $('crisisMultiSelect');
   box.innerHTML = state.civs.filter(c => !c.isDeleted).map(c =>
     `<label><input type="checkbox" value="${c.id}"> ${U.esc(c.name)}</label>`).join('') || '<span class="muted">无文明</span>';
+}
+
+// ─────────────────────────── 实验特性开关（v5） ───────────────────────────
+const DEV_PREFS_KEY = 'fourRealms_devPrefs';
+
+function loadDevPrefs() {
+  try { return JSON.parse(localStorage.getItem(DEV_PREFS_KEY)) || {}; } catch { return {}; }
+}
+function saveDevPrefs(prefs) {
+  try { localStorage.setItem(DEV_PREFS_KEY, JSON.stringify(prefs)); } catch { /* 隐私模式等 */ }
+}
+
+function refreshNamingStatus() {
+  const el = $('nnNamingStatus');
+  if (!el) return;
+  if (NameNeural.ready) {
+    el.textContent = `命名引擎：${NameNeural.info.version} 已就绪 · ${NameNeural.info.params.toLocaleString()} 参数 · 词表 ${NameNeural.vocab.length} 字`;
+  } else if (NameNeural.status === 'failed') {
+    el.textContent = `命名引擎：加载失败（${NameNeural.failReason}）→ 旧词池直取`;
+  } else {
+    el.textContent = '命名引擎：加载中…';
+  }
+}
+
+function initExperimentToggles() {
+  const prefs = loadDevPrefs();
+  const armyTgl = $('armySystemToggle'), nnTgl = $('nnNamingToggle');
+
+  // 可视军队系统
+  armyTgl.checked = !!state.armySystem?.enabled || !!prefs.armySystem;
+  armyTgl.addEventListener('change', () => {
+    setArmySystem(armyTgl.checked);
+    saveDevPrefs({ ...loadDevPrefs(), armySystem: armyTgl.checked });
+  });
+  // 新世界自动应用偏好（armies.js 监听 gameStarted）→ 双向同步勾选框
+  Bus.on('armySystemToggled', (on) => { armyTgl.checked = on; try { refreshCivPanel(true); } catch (_) {} });
+
+  // 神经国名引擎
+  nnTgl.checked = prefs.nnNaming !== false;
+  state.nnNaming = nnTgl.checked;
+  nnTgl.addEventListener('change', () => {
+    state.nnNaming = nnTgl.checked;
+    saveDevPrefs({ ...loadDevPrefs(), nnNaming: nnTgl.checked });
+    addEvent(nnTgl.checked ? '命名之道重归玄机（神经引擎）' : '命名之道复归古法（词池直取）', '#d4a843', 'civ');
+  });
+  refreshNamingStatus();
+  Bus.on('nnNamingReady', refreshNamingStatus);
+}
+
+// ── 工坊入口（游戏内按钮；开局页按钮由 main.js boot 挂接） ──
+function initWorkshopEntry() {
+  $('workshopBtn')?.addEventListener('click', () => {
+    import('./workshop.js').then(m => m.openWorkshop()).catch(e => {
+      console.warn('工坊打开失败', e);
+      addEvent('工坊暂不可用', '#e05252', 'civ');
+    });
+  });
 }
 
 // ─────────────────────────── 天机阁 ───────────────────────────

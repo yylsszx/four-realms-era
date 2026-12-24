@@ -5,8 +5,9 @@
 import { CONFIG, state, U, Bus, addEvent } from './core.js';
 import { buildWorld } from './world.js';
 import { aiBrainSerialize, aiBrainDeserialize } from './ai.js';
+import { serializeArmies, deserializeArmies } from './armies.js';
 
-const SAVE_VERSION = 4;
+const SAVE_VERSION = 5;
 const SLOTS = 6; // 0 = 自动，1-5 手动
 
 let $ = (id) => document.getElementById(id);
@@ -89,12 +90,13 @@ export function serialize() {
     history: state.history.slice(-400),
     stats: { ...state.stats },
     aiBrain: aiBrainSerialize(),
+    armies: serializeArmies(),
   };
 }
 
 // ─────────────────────────── 反序列化 ───────────────────────────
 export function deserialize(data) {
-  if (!data || (data.version !== SAVE_VERSION && data.version !== 3)) throw new Error('存档版本不兼容');
+  if (!data || (data.version !== SAVE_VERSION && data.version !== 4 && data.version !== 3)) throw new Error('存档版本不兼容');
   const gd = data.grid;
   const cellSize = CONFIG.cellSize;
   const grid = {
@@ -192,6 +194,8 @@ export function deserialize(data) {
 
   // 分层决策系统：恢复 Q 表（旧档无此字段 → 保留启发式先验）
   try { if (data.aiBrain) aiBrainDeserialize(data.aiBrain); } catch (_) { /* 保留先验 */ }
+  // v5 集团军：旧档（≤v4）无此字段 → 默认关闭、无军队
+  try { deserializeArmies(data.armies || null); } catch (e) { console.warn('军队恢复失败（忽略）：', e); }
 
   Bus.emit('worldRebuilt');
   Bus.emit('selectCiv', state.selectedCivId);

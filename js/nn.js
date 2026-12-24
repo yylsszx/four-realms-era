@@ -61,7 +61,7 @@ class Tensors {
   }
 }
 
-function parseBin(buf) {
+export function parseBin(buf) {
   const dv = new DataView(buf);
   const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
   if (magic !== 'FRN1') throw new Error('nn.js: 非法的模型文件（magic 不匹配）');

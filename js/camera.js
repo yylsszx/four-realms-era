@@ -268,6 +268,12 @@ function clampCam() {
 }
 
 function handleClick(sx, sy) {
+  // v5 军令模式：点击地下达敕令（优先于普通选格）
+  if (state.commandMode) {
+    Bus.emit('mapClick', { sx, sy, cell: screenToCell(sx, sy), command: true });
+    return;
+  }
+  Bus.emit('mapClick', { sx, sy, cell: screenToCell(sx, sy), command: false });
   const civ = civAtScreen(sx, sy);
   if (civ) {
     state.selectedCivId = civ.id;
