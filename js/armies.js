@@ -21,6 +21,7 @@ import { warsOf, relOf } from './diplomacy.js';
 import { doctrineOf, DOCTRINE_IDX, WAR_DOCTRINES, allDefensive } from './warfare.js';
 import { resolveAttack } from './military.js';
 import { spawnEffect } from './render.js';
+import { Wasm } from './wasm.js';
 
 export const ARMY_CFG = {
   musterEvery: 8,            // 征募判定间隔（回合）
@@ -38,6 +39,12 @@ export const ARMY_CFG = {
   pathMaxSteps: 90,
   standingPowerDiv: 22000,    // 每 22K 军力多一支常备
   decideEvery: 4,            // 战术决策间隔（回合/军）
+  // ── v7 军团前置定律 ──
+  colonizeTurns: 10,        // 屯垦回合数（拓殖军抵近 → 易帜）
+  contestedRadius: 1,        // 守军判定半径（目标格周围）
+  pursueLoss: 0.20,          // 追击战：撤退军被同格敌军追上的额外损耗比例
+  fieldBreakSize: 0.42,      // 会战败象：兵力低于峰值此比例 → 败逃
+  fieldBreakMorale: 0.30,    // 会战败象：士气低于此值 → 败逃
 };
 
 // 任务谱：展示名 / 徽章 / 维持费系数 / 是否作战任务
@@ -47,6 +54,7 @@ export const DUTIES = {
   intercept: { label: '截击', icon: '✖', upkeep: 1.0, combat: true },
   defend:    { label: '戍边', icon: '⛨', upkeep: 0.25, combat: false },
   suppress:  { label: '维稳', icon: '✚', upkeep: 0.5, combat: false },
+  colonize:  { label: '拓殖', icon: '⌂', upkeep: 0.8, combat: false },   // v7：拓殖远征
   drill:     { label: '演训', icon: '♻', upkeep: 1.5, combat: false },
   rest:      { label: '休整', icon: '💤', upkeep: 0.5, combat: false },
   retreat:   { label: '溃退', icon: '▸', upkeep: 1.0, combat: false },
@@ -61,6 +69,9 @@ const P_UPKEEP = () => SYS().upkeepMul ?? 1.0;
 const P_SUPPGAIN = () => SYS().suppressGain ?? 0.004;
 const P_DECAY = () => SYS().expDecayEvery ?? 60;
 const P_INTRAD = () => SYS().interceptRadius ?? 6;
+const P_COLONIZE = () => SYS().colonizeTurns ?? ARMY_CFG.colonizeTurns;
+const P_PURSUE = () => SYS().pursueLoss ?? ARMY_CFG.pursueLoss;
+const P_CONTRAD = () => SYS().contestedRadius ?? ARMY_CFG.contestedRadius;
 
 const ORDINALS = ['一', '二', '三', '四', '五', '六'];
 const _nbArr = new Array(4);
@@ -140,6 +151,7 @@ function createArmy(civ, opts = {}) {
     enemy: opts.enemy ?? -1,
     target: -1,
     path: [],
+    _settle: 0,                             // v7：拓殖屯垦进度
     cooldown: rng.int(0, ARMY_CFG.attackEvery),
     bornAt: state.gameTime,
     standing: !!opts.standing,             // 常备标记（vs 战时扩编）
@@ -258,9 +270,22 @@ function passableFor(civId) {
   };
 }
 
+// ── v7 统一 BFS：WASM 引擎优先，语义等价 JS 兜底 ──
+// mode 0 = 无主+本国+交战；mode 1 = 仅本国（溃退）
+function wasmBfs(start, civId, maxSteps, mode = 0) {
+  if (Wasm.ready) {
+    const r = Wasm.bfs(start, civId, maxSteps, mode);
+    if (r) return r;
+  }
+  const pass = mode === 1
+    ? (i) => state.grid.terrain[i] !== T_WATER && state.grid.owner[i] === civId
+    : passableFor(civId);
+  return bfs(start, pass, maxSteps);
+}
+
 function reachable(civId, fromCell, enemyId) {
   const g = state.grid;
-  const dist = bfs(fromCell, passableFor(civId), ARMY_CFG.pathMaxSteps).dist;
+  const dist = wasmBfs(fromCell, civId, ARMY_CFG.pathMaxSteps, 0).dist;
   for (let i = 0; i < g.n; i++) {
     if (g.owner[i] === enemyId && dist[i] >= 0) return true;
   }
@@ -295,7 +320,7 @@ function computePath(army) {
   const civ = state.civsMap.get(army.civ);
   const enemy = state.civsMap.get(army.enemy);
   if (!civ || !enemy || enemy.isDeleted) { army.path = []; return false; }
-  const { dist, prev } = bfs(army.cell, passableFor(army.civ), ARMY_CFG.pathMaxSteps);
+  const { dist, prev } = wasmBfs(army.cell, army.civ, ARMY_CFG.pathMaxSteps, 0);
   let best = -1, bestScore = -Infinity;
   const g = state.grid;
   const doc = doctrineOf(army.civ, relOf(army.civ, army.enemy));
@@ -313,6 +338,83 @@ function computePath(army) {
   for (let cur = best; cur !== -1 && cur !== army.cell; cur = prev[cur]) path.push(cur);
   army.path = path.reverse();
   return true;
+}
+
+// ─────────────────────────── v7 军团前置定律 ───────────────────────────
+// 拓殖远征调度：返回 'ESCORT'（军团已在场护垦）/ 'DISPATCHED'（已派远征）/ 'FAIL'（无军可派）
+export function dispatchColonizer(civ, targetCell) {
+  const g = state.grid;
+  const tx = cellX(targetCell), ty = cellY(targetCell);
+  // 1) 军团邻近目标（≤2）→ 护垦：直接拓土（保持旧扩张速度）
+  for (const a of state.armies) {
+    if (a.civ !== civ.id || a._dead) continue;
+    if (Math.abs(cellX(a.cell) - tx) + Math.abs(cellY(a.cell) - ty) <= 2) return 'ESCORT';
+  }
+  // 2) 指派最近可用军团（非作战/非玩家锁定/非溃退/非屯垦中）
+  let best = null, bestD = Infinity;
+  for (const a of state.armies) {
+    if (a.civ !== civ.id || a._dead) continue;
+    if (a.manualUntil > state.gameTime) continue;
+    if (DUTIES[a.mission]?.combat || a.mission === 'retreat' || a.mission === 'colonize') continue;
+    const d = Math.abs(cellX(a.cell) - tx) + Math.abs(cellY(a.cell) - ty);
+    if (d < bestD) { bestD = d; best = a; }
+  }
+  if (!best) return 'FAIL';
+  // 3) 寻路（可穿本国/无主/交战国境）
+  const { dist, prev } = wasmBfs(best.cell, civ.id, ARMY_CFG.pathMaxSteps * 2, 0);
+  if (dist[targetCell] < 0) return 'FAIL';
+  const path = [];
+  for (let cur = targetCell; cur !== -1 && cur !== best.cell; cur = prev[cur]) path.push(cur);
+  best.path = path.reverse();
+  best.mission = 'colonize';
+  best.target = targetCell;
+  best._settle = 0;
+  best.enemy = -1;
+  return 'DISPATCHED';
+}
+
+// 拓殖行军（path 失效自愈）
+function colonizeStep(army) {
+  const g = state.grid;
+  if (!army.path.length) {
+    const { dist, prev } = wasmBfs(army.cell, army.civ, ARMY_CFG.pathMaxSteps * 2, 0);
+    if (dist[army.target] < 0) return false;   // 不可达 → 放弃
+    const path = [];
+    for (let cur = army.target; cur !== -1 && cur !== army.cell; cur = prev[cur]) path.push(cur);
+    army.path = path.reverse();
+  }
+  const next = army.path.shift();
+  if (next === undefined) return true;
+  if (g.terrain[next] === T_WATER) { army.path = []; return true; }
+  const o = g.owner[next];
+  if (o !== 0 && o !== army.civ && !relOf(army.civ, o)?.war) { army.path = []; return true; }
+  army.cell = next;
+  return true;
+}
+
+// 守军判定：目标格（半径 contestedRadius）内的守方军团，按战力降序
+export function defendingArmies(defenderId, target) {
+  const g = state.grid;
+  const r = P_CONTRAD();
+  const cx = cellX(target), cy = cellY(target);
+  const out = [];
+  for (const a of state.armies) {
+    if (a.civ !== defenderId || a._dead || a.mission === 'retreat') continue;
+    if (Math.abs(cellX(a.cell) - cx) <= r && Math.abs(cellY(a.cell) - cy) <= r) out.push(a);
+  }
+  out.sort((a, b) => (b.size * (0.5 + b.morale * 0.5)) - (a.size * (0.5 + a.morale * 0.5)));
+  return out;
+}
+
+// 攻方军团在场判定（占格前置）：目标格 3×3 内有本方军团
+export function attackerArmyPresent(civId, target) {
+  const g = state.grid;
+  const cx = cellX(target), cy = cellY(target);
+  for (const a of state.armies) {
+    if (a.civ !== civId || a._dead) continue;
+    if (Math.abs(cellX(a.cell) - cx) <= 1 && Math.abs(cellY(a.cell) - cy) <= 1) return true;
+  }
+  return false;
 }
 
 // ─────────────────────────── 局部态势观测（战术网与规则教师共用） ───────────────────────────
@@ -441,7 +543,8 @@ function nearestFoeArmy(army, r) {
   return best;
 }
 
-// ─────────────────────────── 规则教师（训练 BC 用 + NN 未就绪时的运行时决策） ───────────────────────────
+// ─────────────────────────── 规则教师 v2（训练 BC 用 + NN 未就绪时的运行时决策） ───────────────────────────
+// v2 升级：威胁×价值×协同三维评估 + 预期战损提前休整 + 战局时机（胜势扩大/劣势转守）
 export function teacherDecide(army, obs) {
   const civ = state.civsMap.get(army.civ);
   if (!civ) return 'rest';
@@ -457,39 +560,53 @@ export function teacherDecide(army, obs) {
     if (obs[3] < 0.06 && army.mission !== 'retreat') return 'rest';
   }
 
-  // ── 溃退判定（保留原规则） ──
+  // ── 溃退判定 ──
   if (army.mission !== 'retreat') {
     if (army.size < army.sizePeak * ARMY_CFG.routSizeRatio || army.morale < ARMY_CFG.routMorale) return 'retreat';
   } else {
-    // 溃退中：抵达首都前不换任务
     if (army.cell !== civ.capital.idx) return 'retreat';
   }
 
   if (atWar && war) {
-    // 士气过低先重整
-    if (army.morale < 0.35) return 'rest';
-    // 敌军逼近 → 截击（抗击权责）
-    if (obs && obs[8] > 0.1 && obs[10] < 0.5) return 'intercept';
-    // 学说守御 → 戍边
     const doc = doctrineOf(army.civ, war.rel);
+    const lead = myLeadIn(army, war.rel);
+    // ── 威胁三维（v2：观测驱动，与训练特征同源） ──
+    const foePow = obs ? obs[8] : 0;             // 敌军兵力（归一）
+    const foeNear = obs ? obs[10] : 1;           // 最近敌军距离
+    const edge = obs ? obs[22] : 0;              // 对最近敌军战力优势（-1..1）
+    const ally = obs ? obs[9] : 0;               // 友军兵力
+    const inHome = obs ? obs[17] : 1;
+    const inEnemy = obs ? obs[18] : 0;
+    const sizeRatio = army.size / Math.max(1, army.sizePeak);
+    // ── 兵力士气管理：提前休整（v2，比 v1 的 0.35 更早止损） ──
+    if (army.morale < 0.45 || (sizeRatio < 0.5 && foePow > 0.1 && foeNear < 0.5)) return 'rest';
+    // ── 威胁响应 ──
+    if (edge < -0.45 && foeNear < 0.4) {
+      return doc === DOCTRINE_IDX.GUERRILLA ? 'intercept' : 'defend';   // 敌强避战；游击放冷枪
+    }
+    if (edge > 0.25 && foeNear < 0.45) return 'intercept';              // 敌弱且近 → 主动歼灭
+    if (inHome > 0.5 && foePow > 0.15 && foeNear < 0.5) return 'intercept';   // 敌军入寇 → 迎击
+    // ── 学说 ──
     if (doc === DOCTRINE_IDX.DEFENSE) return 'defend';
-    // 贴近敌都（曼哈顿 ≤ 6）→ 围攻；否则推进（可学条件信号，非随机）
+    if (doc === DOCTRINE_IDX.GUERRILLA && inEnemy > 0.5) return 'advance';    // 游击：入敌境蚕食
+    // ── 价值：兵临敌都 ──
     const enemyCiv = state.civsMap.get(war.enemy);
     if (enemyCiv && !enemyCiv.isDeleted) {
       const dc = Math.abs(cellX(army.cell) - enemyCiv.capital.x) + Math.abs(cellY(army.cell) - enemyCiv.capital.y);
-      if (dc <= 6) return 'siege';
+      if (dc <= (doc === DOCTRINE_IDX.SIEGE ? 10 : 6)) return 'siege';
     }
+    // ── 协同（v2）：孤立遇强收缩 / 集群推进 ──
+    if (ally < 0.15 && foePow > 0.2 && foeNear < 0.35) return 'defend';
+    // ── 战局时机（v2） ──
+    if (lead >= 4 && inEnemy > 0.3) return 'advance';    // 胜势扩大战果
+    if (lead <= -4) return 'defend';                     // 劣势转守待援
     return 'advance';
   }
 
-  // ── 和平期（常备权责） ──
-  // 占领区/低忠诚省 → 维稳
+  // ── 和平期（常备权责，同 v1） ──
   if (hasOccupationOrUnrest(civ)) return 'suppress';
-  // 有敌意邻邦的边境 → 戍边
   if (hasHostileBorder(civ)) return 'defend';
-  // 士气不足 → 休整
   if (army.morale < 0.55) return 'rest';
-  // 经验未满 → 演训
   if (army.exp < 24) return 'drill';
   return (obs && obs[14] < 0.5) ? 'defend' : 'drill';
 }
@@ -558,7 +675,10 @@ function decideDuty(army) {
   let duty;
   let viaNet = false;
   if (TacticalNet && TacticalNet.ready && SYS().tacticalNet !== false) {
-    duty = TacticalNet.decide(obs);          // argmax（确定性）+ 采样熵兜底由网内处理
+    // v7 混合仲裁：NN 概率分布 × 规则情境评分（NN 提供多样性先验，规则验证可执行性）
+    // 消除纯 argmax 全军趋同与低级错误（如敌强还 advance）
+    const probs = TacticalNet.probs(obs);
+    duty = arbitrate(army, obs, probs);
     viaNet = true;
   } else {
     duty = teacherDecide(army, obs);
@@ -571,6 +691,71 @@ function decideDuty(army) {
   // 训练采集（仅教师决策时记录——网本身不产生新训练分布）
   if (_tacticalTelemetry && !viaNet) _tacticalTelemetry(army, obs, duty);
   return duty;
+}
+
+// ── v7 规则情境评分：每个任务在当前态势下的适配度 ∈ [0, 1]（0 = 不可行） ──
+const DUTY_IDX = { advance: 0, siege: 1, intercept: 2, defend: 3, suppress: 4, drill: 5, rest: 6, retreat: 7 };
+const _dutyScore = new Float32Array(8);
+function dutyScores(army, obs) {
+  const S = _dutyScore;
+  S.fill(0);
+  const at = (k, v) => { if (v > S[DUTY_IDX[k]]) S[DUTY_IDX[k]] = v; };
+  const civ = state.civsMap.get(army.civ);
+  if (!civ) { at('rest', 1); return S; }
+  const wars = warsOf(army.civ);
+  const foePow = obs[8], foeNear = obs[10], edge = obs[22], ally = obs[9];
+  const inHome = obs[17], inEnemy = obs[18];
+  const sizeRatio = army.size / Math.max(1, army.sizePeak);
+  const morale = army.morale;
+
+  if (army.mission === 'retreat') { at('retreat', 1); return S; }
+  // 崩坏态：休整/溃退
+  if (morale < 0.35 || sizeRatio < 0.35) { at('rest', 1); at('retreat', sizeRatio < ARMY_CFG.routSizeRatio ? 1 : 0.3); return S; }
+
+  if (wars.length) {
+    const war = wars.find(w => w.enemy === army.enemy) || wars[0];
+    const doc = doctrineOf(army.civ, war.rel);
+    const lead = myLeadIn(army, war.rel);
+    // 截击：敌近且有胜算（弱敌强追 / 守土迎击）
+    at('intercept', U.clamp((0.55 + edge * 0.5) * (foeNear < 0.4 ? 1 : foeNear < 0.7 ? 0.45 : 0.1) + (inHome > 0.5 && foePow > 0.1 ? 0.25 : 0), 0, 1));
+    // 推进：在敌境/有胜势时高
+    at('advance', U.clamp((inEnemy > 0.5 ? 0.85 : 0.5) * (lead >= 0 ? 1 : 0.55) * (morale > 0.5 ? 1 : 0.45), 0, 1));
+    // 围攻：距敌都
+    const enemyCiv = state.civsMap.get(war.enemy);
+    if (enemyCiv && !enemyCiv.isDeleted) {
+      const dc = Math.abs(cellX(army.cell) - enemyCiv.capital.x) + Math.abs(cellY(army.cell) - enemyCiv.capital.y);
+      at('siege', dc <= 6 ? 1 : dc <= 10 ? 0.55 : 0.12);
+    }
+    // 戍边：本土防御 / 学说守御 / 避强
+    at('defend', U.clamp((inHome > 0.5 ? 0.85 : 0.45) * (doc === DOCTRINE_IDX.DEFENSE ? 1.15 : 1) * (edge < -0.3 ? 1.25 : 1), 0, 1));
+    // 休整：低士气
+    at('rest', morale < 0.5 ? 1 : 0.18);
+    // 溃退：败象
+    at('retreat', (sizeRatio < 0.5 || morale < 0.45) ? 0.7 : 0.04);
+    // 维稳/演训（战时低可行）
+    at('suppress', inHome > 0.5 && obs[21] < 0.4 ? 0.35 : 0.05);
+    at('drill', 0.05);
+  } else {
+    // 和平期常备权责（战斗任务 0 分——硬护栏一致）
+    at('suppress', hasOccupationOrUnrest(civ) ? 1 : 0);
+    at('defend', hasHostileBorder(civ) ? 0.85 : 0.3);
+    at('drill', army.exp < 24 ? 0.9 : 0.4);
+    at('rest', morale < 0.55 ? 0.95 : 0.25);
+  }
+  return S;
+}
+
+// ── v7 混合仲裁：score = p^α × (0.25 + ruleScore)，α=0.6 ──
+function arbitrate(army, obs, probs) {
+  const S = dutyScores(army, obs);
+  let best = 7, bestV = -1;   // 兜底 rest
+  for (let k = 0; k < 8; k++) {
+    const p = probs[k], s = S[k];
+    if (s <= 0) continue;                       // 不可行动作直接排除
+    const v = Math.pow(Math.max(p, 1e-4), 0.6) * (0.25 + s);
+    if (v > bestV) { bestV = v; best = k; }
+  }
+  return ARMY_ACTIONS[best];
 }
 
 function hasLowLoyaltyGround(army) {
@@ -636,9 +821,10 @@ export function armiesTick() {
       }
     }
 
-    // ── 战术决策（每 4 回合；玩家军令期间跳过） ──
+    // ── 战术决策（每 4 回合；玩家军令期间跳过；v7：拓殖远征不被打断） ──
     const decideDue = (t + army.id) % ARMY_CFG.decideEvery === 0;
-    if (decideDue && army.manualUntil <= t && army.mission !== 'retreat') {
+    const colonizing = army.mission === 'colonize' && g.owner[army.target] === 0;
+    if (decideDue && army.manualUntil <= t && army.mission !== 'retreat' && !colonizing) {
       const newDuty = decideDuty(army);
       if (newDuty !== army.mission) applyDuty(army, newDuty);
     }
@@ -652,6 +838,16 @@ export function armiesTick() {
     // ── 任务执行 ──
     switch (army.mission) {
       case 'retreat': {
+        // v7 追击战：同格敌军 → 撤退军额外损耗（兵败如山倒）
+        if (P_PURSUE() > 0) {
+          for (const o of state.armies) {
+            if (o.civ === army.civ || o._dead) continue;
+            if (o.cell !== army.cell || !relOf(army.civ, o.civ)?.war) continue;
+            army.size = Math.max(0, army.size * (1 - P_PURSUE() * rng.range(0.6, 1.2)));
+            if (rng.chance(0.35)) spawnEffect('battle', army.cell, { color: '#e05252' });
+            break;
+          }
+        }
         if (army.cell === civ.capital.idx) {
           if (warsOf(army.civ).length) {
             army.mission = 'advance'; army.morale = Math.min(0.6, army.morale + 0.25);
@@ -688,6 +884,30 @@ export function armiesTick() {
           // 截击半径内接敌 → 野战（fought 集合防重复）
           if (!fought.has(army.id) && Math.abs(cellX(army.cell) - cellX(foe.cell)) + Math.abs(cellY(army.cell) - cellY(foe.cell)) <= 1) {
             fieldBattle(army, foe); fought.add(army.id); fought.add(foe.id);
+          }
+        }
+        break;
+      }
+      case 'colonize': {
+        // v7 拓殖远征：行军 → 抵近 → 屯垦 settleTurns 回合 → 易帜
+        const d = Math.abs(cellX(army.cell) - cellX(army.target)) + Math.abs(cellY(army.cell) - cellY(army.target));
+        if (d > 1) {
+          if (!colonizeStep(army)) { army.mission = 'defend'; army.target = -1; }
+        } else {
+          const o = g.owner[army.target];
+          if (o === 0) {
+            army._settle = (army._settle || 0) + 1;
+            if (rng.chance(0.10)) spawnEffect('blessing', army.target, { color: civ.color });
+            if (army._settle >= P_COLONIZE()) {
+              setOwner(army.target, army.civ);
+              civ.stats.cellsTaken++;
+              army._settle = 0;
+              army.mission = 'defend';
+              addEvent(`${army.name} 屯垦拓土，${civ.name} 疆域又辟新土`, '#7ec8a9', 'civ');
+            }
+          } else {
+            // 目标已被占（他国抢先/本国他军已拓）→ 收工转常备
+            army.mission = 'defend'; army.target = -1; army._settle = 0;
           }
         }
         break;
@@ -734,7 +954,9 @@ export function armiesTick() {
       if (foe) { fieldBattle(army, foe); fought.add(army.id); fought.add(foe.id); }
     }
 
-    // ── 攻格（推进/围攻）：贴近敌格冷却转好即结算 ──
+    // ── 攻格（推进/围攻）：v7 守军驱逐定律 ──
+    // 目标有守军 → 先会战驱逐（败逃/全灭），守军敞开后方可占格；
+    // 无守军 → 贴近敌格冷却转好即结算。
     if (attackBudget > 0 && (army.mission === 'advance' || army.mission === 'siege') && army.cooldown-- <= 0) {
       army.cooldown = ARMY_CFG.attackEvery;
       const enemy = state.civsMap.get(army.enemy);
@@ -743,7 +965,13 @@ export function armiesTick() {
         if (tgt >= 0) {
           army._battleFlash = t;
           attackBudget--;
-          resolveAttack(civ, enemy, tgt, { viaArmy: army });
+          const defenders = defendingArmies(enemy.id, tgt);
+          if (defenders.length) {
+            // v7 军团争锋：先击破守军，守军败逃/全灭后下一冷却期占领
+            fieldBattle(army, defenders[0]);
+          } else {
+            resolveAttack(civ, enemy, tgt, { viaArmy: army });
+          }
         }
       }
     }
@@ -878,8 +1106,26 @@ function fieldBattle(a, b) {
   if (a.size > b.size) { a.morale = U.clamp(a.morale + 0.02, 0.1, 1); b.morale = U.clamp(b.morale - 0.05, 0.1, 1); }
   else { b.morale = U.clamp(b.morale + 0.02, 0.1, 1); a.morale = U.clamp(a.morale - 0.05, 0.1, 1); }
   if (rng.chance(0.6)) spawnEffect('battle', a.cell, { color: '#e05252' });
-  if (a.size <= 6) { a._dead = true; addEvent(`${a.name} 全军覆没`, '#ff5555', 'war'); }
-  if (b.size <= 6) { b._dead = true; addEvent(`${b.name} 全军覆没`, '#ff5555', 'war'); }
+  // ── v7 败象即溃：军与军决出土地 ──
+  // 全灭 → 解散；败象（兵力<峰值×fieldBreakSize 或 士气<fieldBreakMorale）→ 强制败逃
+  // 败逃军让出阵地；胜方获短冷却（兵锋直取其地）
+  let winner = null, loser = null;
+  if (a.size <= 6) { a._dead = true; addEvent(`${a.name} 全军覆没`, '#ff5555', 'war'); loser = a; winner = b; }
+  if (b.size <= 6) { b._dead = true; addEvent(`${b.name} 全军覆没`, '#ff5555', 'war'); loser = b; winner = a; }
+  if (!loser) {
+    const broke = (x) => x.size < x.sizePeak * ARMY_CFG.fieldBreakSize || x.morale < ARMY_CFG.fieldBreakMorale;
+    if (broke(b) && !broke(a)) { loser = b; winner = a; }
+    else if (broke(a) && !broke(b)) { loser = a; winner = b; }
+  }
+  if (loser && !loser._dead) {
+    loser.mission = 'retreat';
+    loser.path = [];
+    addEvent(`${winner.name} 击破 ${loser.name}，敌军溃逃出阵地`, '#e05252', 'war');
+  }
+  if (winner && winner.mission !== 'retreat') {
+    winner.cooldown = Math.min(winner.cooldown, 3);   // 兵锋直指敞开之地
+    winner.morale = U.clamp(winner.morale + 0.03, 0.1, 1);
+  }
 }
 
 function TERRAIN_NAME(i) {
@@ -961,7 +1207,7 @@ export function civHasActiveFieldArmy(civId, enemyId) {
 function stepToward(army, destCell) {
   if (army.cell === destCell) return;
   const g = state.grid;
-  const { dist, prev } = bfs(destCell, (i) => g.terrain[i] !== T_WATER && g.owner[i] === army.civ, 120);
+  const { dist, prev } = wasmBfs(destCell, army.civ, 120, 1);
   if (dist[army.cell] < 0) {
     army.cell = destCell;
     return;
@@ -1038,7 +1284,7 @@ export function commandArmy(armyId, cellIdx) {
   if (o !== 0 && o !== army.civ && !relOf(army.civ, o)?.war) {
     addEvent('军令无效：不可越境开进（须先宣战）', '#888', 'war'); return false;
   }
-  const { dist, prev } = bfs(army.cell, passableFor(army.civ), ARMY_CFG.pathMaxSteps * 2);
+  const { dist, prev } = wasmBfs(army.cell, army.civ, ARMY_CFG.pathMaxSteps * 2, 0);
   if (dist[cellIdx] >= 0) {
     const path = [];
     for (let cur = cellIdx; cur !== -1 && cur !== army.cell; cur = prev[cur]) path.push(cur);

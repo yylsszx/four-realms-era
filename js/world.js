@@ -164,6 +164,7 @@ export function setOwner(i, civId) {
   const g = state.grid, old = g.owner[i];
   if (old === civId) return;
   g.owner[i] = civId;
+  state.ownerVersion = (state.ownerVersion || 0) + 1;   // v7：WASM 快照同步计数
   if (old !== 0) {
     const prev = state.civsMap.get(old);
     if (prev && !prev.isDeleted) {

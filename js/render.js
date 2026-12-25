@@ -645,9 +645,9 @@ function drawArmies() {
       ctx.stroke();
     }
 
-    // v6 任务徽章（旗面中央，一图识任）：⚔推进 ⚑围攻 ✖截击 ⛨戍边 ✚维稳 ♻演训 💤休整
-    const DUTY_GLYPH = { advance: '⚔', siege: '⚑', intercept: '✖', defend: '⛨', suppress: '✚', drill: '♻', rest: '💤' };
-    const DUTY_GC = { advance: '#ffd7d0', siege: '#ffc9a8', intercept: '#ffb3b3', defend: '#cfe0ff', suppress: '#c9ffd9', drill: '#ffe9b0', rest: '#d8d8e8' };
+    // v6 任务徽章（旗面中央，一图识任）：⚔推进 ⚑围攻 ✖截击 ⛨戍边 ✚维稳 ♻演训 💤休整 ⌂拓殖
+    const DUTY_GLYPH = { advance: '⚔', siege: '⚑', intercept: '✖', defend: '⛨', suppress: '✚', drill: '♻', rest: '💤', colonize: '⌂' };
+    const DUTY_GC = { advance: '#ffd7d0', siege: '#ffc9a8', intercept: '#ffb3b3', defend: '#cfe0ff', suppress: '#c9ffd9', drill: '#ffe9b0', rest: '#d8d8e8', colonize: '#b8ffd7' };
     const glyph = DUTY_GLYPH[a.mission];
     if (glyph) {
       ctx.font = '600 6.5px sans-serif';
@@ -819,6 +819,47 @@ function drawCapitalsAndLabels(dpr) {
     starPath(ctx, 5.0, 2.1);
     ctx.fill();
     ctx.restore();
+
+    // ── v7 州府：小城郭徽（金色半环 + ⌂），远于首都的治理中心 ──
+    if (state.provinces && state.provinces.length) {
+      const zoom = cam.zoom;
+      if (zoom >= 0.5) {
+        for (const p of state.provinces) {
+          if (p.civ !== civ.id || p.seat === civ.capital.idx) continue;
+          const sx = (cellX(p.seat) + 0.5) * cs, sy = (cellY(p.seat) + 0.5) * cs;
+          // 视口裁剪
+          const viewW = cam.vw / zoom, viewH = cam.vh / zoom;
+          if (sx < cam.x - viewW / 2 - 10 || sx > cam.x + viewW / 2 + 10 ||
+              sy < cam.y - viewH / 2 - 10 || sy > cam.y + viewH / 2 + 10) continue;
+          ctx.save();
+          ctx.translate(sx, sy);
+          // 底暗环
+          ctx.fillStyle = 'rgba(5,7,10,0.5)';
+          ctx.beginPath(); ctx.arc(0, 0, 4.6, 0, Math.PI * 2); ctx.fill();
+          // 金色断环（州权）
+          ctx.strokeStyle = `rgba(214,178,94,${0.55 + 0.2 * Math.sin(now * 0.002 + p.id)})`;
+          ctx.lineWidth = 1.0;
+          ctx.beginPath(); ctx.arc(0, 0, 4.2, 0.3, Math.PI * 2 - 0.3); ctx.stroke();
+          // 府治字符
+          ctx.font = '600 5px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#e8d5a3';
+          ctx.fillText('⌂', 0, 1.8);
+          ctx.restore();
+          // 州名（中倍率以上）
+          if (zoom >= 0.9) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            const spq = worldToScreen(sx, sy - 6);
+            ctx.globalAlpha = 0.62;
+            ctx.font = `500 8.5px 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif`;
+            ctx.fillStyle = 'rgba(232,213,163,0.85)';
+            ctx.fillText(p.name, spq.x, spq.y);
+            ctx.globalAlpha = 1;
+            cameraTransform(dpr);
+          }
+        }
+      }
+    }
 
     // 名称标签（屏幕空间尺寸恒定；稍有规模即常显）
     const big = civ.territory.length >= 10;

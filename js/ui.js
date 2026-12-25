@@ -10,7 +10,8 @@ import { WONDER_DEFS, wondersOf } from './wonders.js';
 import { hoverInfo } from './render.js';
 import { centerOnCell, cam } from './camera.js';
 import { currentStrategy } from './ai.js';
-import { armyAtCell, commandArmy, armyById, ARMY_CFG } from './armies.js';
+import { armyAtCell, commandArmy, armyById, ARMY_CFG, DUTIES } from './armies.js';
+import { provincesOf, centralization } from './provinces.js';
 import { NameNeural } from './name_neural.js';
 import { drawTrend } from './charts.js';
 
@@ -439,6 +440,32 @@ function renderGovernment(civ) {
   const L = civ.leader;
   const qual = L.quality > 0.75 ? ['雄才大略', 'good'] : L.quality > 0.5 ? ['中人之姿', ''] : L.quality > 0.3 ? ['才具平庸', ''] : ['昏聩误国', 'bad'];
   const P = civ.policies;
+  // v7 地方政府（州府制）
+  const provs = provincesOf(civ.id);
+  const central = centralization();
+  const centralTxt = central > 0.75 ? '高度集权' : central > 0.55 ? '中央主导' : central > 0.35 ? '中央与地方共治' : '封建分权';
+  const provBlock = provs.length ? `
+    <div style="margin-top:8px" class="small muted">— 地方政府 · ${provs.length} 州 —</div>
+    ${provs.map(p => `
+      <div style="margin:4px 0;padding:5px 7px;border:1px solid rgba(214,178,94,0.18);border-radius:5px;background:rgba(20,24,30,0.45)">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="color:#e8d5a3;font-weight:600">⌂ ${U.esc(p.name)}</span>
+          <span class="small ${p.unrest > 0.6 ? 'bad' : p.unrest > 0.35 ? '' : 'good'}">骚乱 ${Math.round(p.unrest * 100)}%</span>
+        </div>
+        <div class="small" style="display:flex;gap:8px;margin-top:3px;color:#aab4c0">
+          <span>督 ${U.esc(p.governor.name)}</span>
+          <span>才 ${Math.round(p.governor.admin * 100)}</span>
+          <span class="${p.governor.loyalty < 0.35 ? 'bad' : ''}">忠 ${Math.round(p.governor.loyalty * 100)}%</span>
+          <span>${p.cells.length} 格</span>
+        </div>
+        <div style="display:flex;gap:5px;margin-top:3px" class="small">
+          <span style="color:#9fb8d4">自治 ${Math.round(p.autonomy * 100)}%</span>
+          <span style="color:#c9b28a">上缴 ${Math.round(p.taxRate * 100)}%</span>
+          <span style="color:#8fd4a9">民兵 ${Math.round(p.militia * 100)}%</span>
+        </div>
+      </div>`).join('')}
+    <div class="small muted" style="margin-top:5px">州府就近牧民；总督贤则地方安，骚乱高则恐生自立之心。中央集权度可在天机阁·经纬阁调整。</div>`
+    : `<div style="margin-top:8px" class="small muted">— 地方政府 —</div><div class="small muted">疆域尚小，中央直辖（${civ.territory.length}/${14} 格后设州）</div>`;
   return `
     ${kv('元首', U.esc(L.name), '')}
     ${kv('在位', Math.round((state.gameTime - L.since)) + ' 回 · ' + L.age + ' 岁')}
@@ -449,9 +476,11 @@ function renderGovernment(civ) {
     ${kv('军费投入', Math.round(P.military * 100) + '%')}${bar(P.military)}
     <div style="margin-top:8px" class="small muted">— 制度 —</div>
     ${kv('政体', ideoNames[civ.ideology])}
+    ${kv('中央集权', centralTxt)}${bar(central, 'gold')}
     ${kv('改革', civ.reforms + ' 次')}
     ${kv('黄金时代', civ.goldenAge > 0 ? `${civ.goldenAge} 回` : '—', civ.goldenAge > 0 ? 'good' : '')}
     ${kv('黑暗时代', (civ.darkAge || 0) > 0 ? `${civ.darkAge} 回${(civ.darkAge || 0) >= 120 ? '（长夜中）' : ''}` : '—', (civ.darkAge || 0) > 60 ? 'bad' : '')}
+    ${provBlock}
     <div class="small muted" style="margin-top:6px">${ideoNames[civ.ideology]}将影响领袖更替方式与国势。</div>`;
 }
 

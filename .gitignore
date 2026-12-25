@@ -15,3 +15,6 @@ tmp/
 
 # 国名语料（可再生：node training/gen_name_corpus.mjs，固定种子确定性生成）
 training/corpus_names.jsonl
+
+# Rust 构建产物（wasm/wasm_core.wasm 为编译入库产物）
+rust-core/target/

@@ -80,6 +80,21 @@ export const PARAM_GROUPS = [
       { key: 'state.armySystem.expDecayEvery', label: '经验衰减周期', type: 'num', min: 30, max: 300, step: 10, digits: 0, desc: '久疏战阵每此回合数损失 1 点经验（演训免疫）' },
       { key: 'state.armySystem.interceptRadius', label: '截击半径', type: 'num', min: 2, max: 10, step: 1, digits: 0, desc: '截击任务搜索敌军的半径（格）' },
       { key: 'state.armySystem.tacticalNet', label: '战术神经网', type: 'bool', def: true, desc: '军团由战术神经网络自主决策（关闭则纯规则驱动；玩家军令始终优先）' },
+      { key: 'state.armySystem.colonizeTurns', label: '拓殖屯垦期', type: 'num', min: 4, max: 30, step: 1, digits: 0, desc: 'v7 拓荒军抵近后需屯垦此回合数才易帜（开拓型扩张须军团到位）' },
+      { key: 'state.armySystem.contestedRadius', label: '守军判定半径', type: 'num', min: 1, max: 2, step: 1, digits: 0, desc: 'v7 目标格周围此半径内有守军 → 须先会战驱逐（败逃/全灭）后方可占格' },
+      { key: 'state.armySystem.pursueLoss', label: '追击损耗', type: 'num', min: 0, max: 0.5, step: 0.02, digits: 2, desc: 'v7 败退军与敌军同格时每回合额外损耗比例' },
+    ],
+  },
+  {
+    id: 'province', name: '州府经纬', icon: '⌂', desc: '地方政府（州府制）：中央与地方的平衡',
+    params: [
+      { key: 'state.provinceSystem.centralization', label: '中央集权度', type: 'num', min: 0, max: 1, step: 0.05, digits: 2, def: 0.55, desc: '高集权→税率高但远土离心；低集权（封建）→地方忠诚但州易自立' },
+      { key: 'state.provinceSystem.minTerritory', label: '建州门槛', type: 'num', min: 8, max: 40, step: 2, digits: 0, def: 14, desc: '领土达到此格数的文明开始设州' },
+      { key: 'state.provinceSystem.maxProvinces', label: '州数上限', type: 'num', min: 1, max: 10, step: 1, digits: 0, def: 6, desc: '每文明最大州数（含京畿直辖）' },
+      { key: 'state.provinceSystem.minSize', label: '州最小格数', type: 'num', min: 4, max: 16, step: 1, digits: 0, def: 8, desc: '每州的最小辖境（小于则废置）' },
+      { key: 'state.provinceSystem.maxSize', label: '州最大格数', type: 'num', min: 10, max: 40, step: 2, digits: 0, def: 20, desc: '每州的最大辖境（过大则分设新州）' },
+      { key: 'state.provinceSystem.militiaStrength', label: '民兵强度', type: 'num', min: 0, max: 2, step: 0.05, digits: 2, def: 1, desc: '州民兵组织度倍率：和平期治安（忠诚+叛乱-）与守备微加成' },
+      { key: 'state.provinceSystem.rebelBase', label: '州叛乱基率', type: 'num', min: 0, max: 3, step: 0.1, digits: 1, def: 1, desc: '州级独立事件的基率倍率（总督不忠 × 骚乱高时风险陡增）' },
     ],
   },
   {

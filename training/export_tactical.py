@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 export_tactical.py — 导出军团战术网（FRN1 权重 + manifest + 测试向量）
-  产物：models/fourrealms_tactical_v1.{bin,json}
+  产物：models/fourrealms_tactical_v2.{bin,json}
   （训练态 ONNX 可选导出——纯 MLP 极小，JS 逐算子推理为主链路）
 """
 import json, os, random, sys
@@ -12,7 +12,7 @@ import torch
 sys.path.insert(0, os.path.dirname(__file__))
 from train_tactical import TacticalNet, ACTIONS, OBS_DIM, ACT_DIM
 
-VERSION = 'fourrealms_tactical_v1'
+VERSION = 'fourrealms_tactical_v2'
 CKPT = os.path.join(os.path.dirname(__file__), 'checkpoints', 'tactical_best.pt')
 OUT_DIR = os.path.join(os.path.dirname(__file__), '..', 'models')
 

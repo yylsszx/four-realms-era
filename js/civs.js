@@ -621,11 +621,16 @@ export function foundColony(civ) {
 export function coloniesTick() {
   for (const civ of state.civs) {
     if (civ.colonyCooldown > 0) civ.colonyCooldown--;
+    if (!civ.colonies.length) continue;
+    // v7 性能：每文明每 checkInterval 只跑一次首都 BFS，全部殖民地共享 dist
+    // （v6：每殖民地各自 BFS，34 处 × 90 层 Set+数组 → 占全回合 80% 耗时）
+    let shared = null;
     for (let k = civ.colonies.length - 1; k >= 0; k--) {
       const col = civ.colonies[k];
       // 补给线检查：与首都连通（穿过己方/无主/友邦领土）
       if (state.gameTime % CONFIG.supplyConfig.checkInterval === 0) {
-        const dist = require_bfs(civ, col.idx);
+        if (!shared) shared = capitalDistCache(civ);
+        const dist = shared[col.idx];
         const connected = dist >= 0;
         const target = connected ? 1 : 0;
         col.supply += (target - col.supply) * 0.2;
@@ -658,33 +663,39 @@ export function coloniesTick() {
   }
 }
 
-// BFS 连通检查（懒加载 military.js 会有循环依赖，这里内置实现）
-function require_bfs(civ, targetIdx) {
+// ── 首都 BFS（typed array 环形队列，结果按回合缓存共享）──
+// 与旧 require_bfs 语义一致：只穿 己方/无主 陆地；上界 90 步
+const _bfsWork = { dist: null, queue: null, stamp: -1, civId: 0 };
+function capitalDistCache(civ) {
   const g = state.grid;
-  const start = civ.capital.idx;
-  if (start === targetIdx) return 0;
-  const seen = new Set([start]);
-  let frontier = [start];
-  let dist = 0;
-  while (frontier.length && dist < 90) {
-    dist++;
-    const next = [];
-    for (const i of frontier) {
-      const cx = cellX(i), cy = cellY(i);
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = cx + dx, ny = cy + dy;
-        if (nx < 0 || ny < 0 || nx >= g.cols || ny >= g.rows) continue;
-        const ni = ny * g.cols + nx;
-        if (seen.has(ni)) continue;
-        const owner = g.owner[ni];
-        if (g.terrain[ni] === 4) continue; // 水
-        if (owner === civ.id || owner === 0) {
-          if (ni === targetIdx) return dist;
-          seen.add(ni); next.push(ni);
-        }
-      }
-    }
-    frontier = next;
+  if (_bfsWork.stamp === state.gameTime && _bfsWork.civId === civ.id && _bfsWork.dist) return _bfsWork.dist;
+  const n = g.n;
+  if (!_bfsWork.dist || _bfsWork.dist.length !== n) {
+    _bfsWork.dist = new Int32Array(n);
+    _bfsWork.queue = new Int32Array(n);
   }
-  return -1;
+  const dist = _bfsWork.dist, queue = _bfsWork.queue;
+  dist.fill(-1);
+  const start = civ.capital.idx;
+  dist[start] = 0; queue[0] = start;
+  let head = 0, tail = 1;
+  const cols = g.cols;
+  while (head < tail) {
+    const cur = queue[head++];
+    const cd = dist[cur];
+    if (cd >= 90) continue;
+    const cx = cur % cols, cy = (cur - cx) / cols;
+    // 四邻展开（无数组分配）
+    // 左
+    if (cx > 0) { const ni = cur - 1; const o = g.owner[ni]; if (dist[ni] === -1 && g.terrain[ni] !== 4 && (o === civ.id || o === 0)) { dist[ni] = cd + 1; queue[tail++] = ni; } }
+    // 右
+    if (cx < cols - 1) { const ni = cur + 1; const o = g.owner[ni]; if (dist[ni] === -1 && g.terrain[ni] !== 4 && (o === civ.id || o === 0)) { dist[ni] = cd + 1; queue[tail++] = ni; } }
+    // 上
+    if (cy > 0) { const ni = cur - cols; const o = g.owner[ni]; if (dist[ni] === -1 && g.terrain[ni] !== 4 && (o === civ.id || o === 0)) { dist[ni] = cd + 1; queue[tail++] = ni; } }
+    // 下
+    if (cy < g.rows - 1) { const ni = cur + cols; const o = g.owner[ni]; if (dist[ni] === -1 && g.terrain[ni] !== 4 && (o === civ.id || o === 0)) { dist[ni] = cd + 1; queue[tail++] = ni; } }
+  }
+  _bfsWork.stamp = state.gameTime;
+  _bfsWork.civId = civ.id;
+  return dist;
 }

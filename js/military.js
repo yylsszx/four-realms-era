@@ -7,7 +7,8 @@ import { civStrength, borderCells, killCiv } from './civs.js';
 import { relOf, warsOf, relocateCapital, hasTreaty } from './diplomacy.js';
 import { doctrineOf, doctrineBattleMods, guerrillaAftermath, warGoalOf, DOCTRINE_IDX } from './warfare.js';
 import { spawnEffect } from './render.js';
-import { armyGarrisonBonus, civHasActiveFieldArmy } from './armies.js';
+import { armyGarrisonBonus, civHasActiveFieldArmy, attackerArmyPresent } from './armies.js';
+import { militiaDefenseBonus } from './provinces.js';
 
 const A = CONFIG.attackSystem;
 const _nb = new Array(4);
@@ -109,7 +110,23 @@ function executeWarTurn(civ, wars) {
     target = bestTarget;
   }
   const { enemy, rel } = best;
+  // ── v7 军团前置定律：占格须军团在场 ──
+  // 无军团在场的进攻 → 消耗对峙：只磨损不占地（两军对垒、斥候交锋）
+  if (state.armySystem?.enabled && !attackerArmyPresent(civ.id, target)) {
+    abstractAttrition(civ, enemy);
+    return true;   // 消耗了进攻预算，但无土地易手
+  }
   return resolveAttack(civ, enemy, target, { rel });
+}
+
+// v7 消耗对峙：无军团在场的战争只能互相磨损（军力/士气/疲劳），不占格
+function abstractAttrition(civ, enemy) {
+  const wear = 0.006 * (state.devRates?.attackFrequency ?? 8) / 8;
+  civ.military.power = Math.max(2, civ.military.power * (1 - wear));
+  enemy.military.power = Math.max(2, enemy.military.power * (1 - wear * 0.8));
+  civ.military.fatigue = Math.min(CONFIG.warFatigue.maxFatigue, civ.military.fatigue + CONFIG.warFatigue.attackIncrement * 0.5);
+  enemy.military.fatigue = Math.min(CONFIG.warFatigue.maxFatigue, enemy.military.fatigue + CONFIG.warFatigue.defenseIncrement * 0.5);
+  if (rng.chance(0.04)) addEvent(`${civ.name} 与 ${enemy.name} 前线对峙，斥候交锋互有伤亡`, '#8a929c', 'war');
 }
 
 // ─────────────────────────── 战斗结算（军队层与抽象引擎共用核心） ───────────────────────────
@@ -119,6 +136,8 @@ function executeWarTurn(civ, wars) {
 export function resolveAttack(civ, enemy, target, opts = {}) {
   const rel = opts.rel || relOf(civ.id, enemy.id);
   if (!rel || !rel.war) return false;
+  // v7 军团前置定律：占格须攻方军团在场（军团层 viaArmy 自带在场；抽象引擎无军团 → 拒绝）
+  if (state.armySystem?.enabled && !opts.viaArmy && !attackerArmyPresent(civ.id, target)) return false;
   const mods = civ._mods || {};
 
   // 我方被夺土地 → 复仇渴望
@@ -141,6 +160,8 @@ export function resolveAttack(civ, enemy, target, opts = {}) {
   } else if (state.armySystem?.enabled) {
     dp *= armyGarrisonBonus(enemy.id, target);
   }
+  // v7 州民兵守备：州内格守方防御小加成（民兵组织度，最高 +10%）
+  dp *= militiaDefenseBonus(enemy.id, target);
   // ── 学说修正（v4）：攻防算式 / 疲劳增速 / 连锁追击 ──
   const dm = doctrineBattleMods(civ.id, enemy.id, rel, siege);
   ap *= dm.apMul;

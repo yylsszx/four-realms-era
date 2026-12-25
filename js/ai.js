@@ -22,6 +22,7 @@ import { WAR_DOCTRINES, DOCTRINE_IDX, doctrineOf, setDoctrine, warGoalOf, pickWa
 import { availableWonders, startWonder, pickWonderFor } from './wonders.js';
 import { Neural } from './ai_neural.js';
 import { buildObs, updateTrendSnap } from './ai_features.js';
+import { dispatchColonizer } from './armies.js';
 
 const THINK = 4;                 // 决策错峰间隔（回合/文明）
 // 运行时可调（天机阁·法则注册表接管；缺省回退内置值）
@@ -465,6 +466,20 @@ function attemptExpansion(civ, mods, devExpansion) {
   if (best < 0 || bestScore < minScore) return false;
   const cost = 2.2 * TERRAIN[g.terrain[best]].cost * state.dynamic.expansionSpeed;
   if (civ.resources.materials < cost) return false;
+  // ── v7 军团前置定律：开拓需军团到位 ──
+  // 军队系统开启时，拓土不再凭空发生：
+  //   ESCORT    —— 军团已在目标邻近（≤2），护垦直接拓土（旧速度）
+  //   DISPATCHED—— 指派最近可用军团发起拓殖远征（抵达后屯垦 settleTurns 回合才易帜）
+  //   FAIL      —— 无军团可派：扩张失败（军团成为扩张的硬瓶颈，AI 将倾向养军）
+  if (state.armySystem?.enabled) {
+    const dis = dispatchColonizer(civ, best);
+    if (dis === 'FAIL') return false;
+    if (dis === 'DISPATCHED') {
+      civ.resources.materials -= cost;   // 远征筹备一次性耗尽
+      return false;                      // 本回合未拓土（军团层抵达后才会 setOwner）
+    }
+    // ESCORT → 落到下方直接拓土
+  }
   civ.resources.materials -= cost;
   setOwner(best, civ.id);
   civ.stats.cellsTaken++;

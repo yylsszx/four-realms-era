@@ -6,6 +6,7 @@ import { CONFIG, state, U, Bus, addEvent } from './core.js';
 import { buildWorld } from './world.js';
 import { aiBrainSerialize, aiBrainDeserialize } from './ai.js';
 import { serializeArmies, deserializeArmies } from './armies.js';
+import { serializeProvinces, deserializeProvinces } from './provinces.js';
 
 const SAVE_VERSION = 6;
 const SLOTS = 6; // 0 = 自动，1-5 手动
@@ -91,6 +92,7 @@ export function serialize() {
     stats: { ...state.stats },
     aiBrain: aiBrainSerialize(),
     armies: serializeArmies(),
+    provinces: serializeProvinces(),
     // v6：结局纪元 / 参数覆盖表 / AI 运行时
     endings: JSON.parse(JSON.stringify(state.endings || { enabled: true, transcend: true, era: 1, achieved: [] })),
     aiRuntime: { ...(state.aiRuntime || {}) },
@@ -202,6 +204,7 @@ export function deserialize(data) {
   try { if (data.aiBrain) aiBrainDeserialize(data.aiBrain); } catch (_) { /* 保留先验 */ }
   // v5 集团军：旧档（≤v4）无此字段 → 默认关闭、无军队
   try { deserializeArmies(data.armies || null); } catch (e) { console.warn('军队恢复失败（忽略）：', e); }
+  try { deserializeProvinces(data.provinces || null); } catch (e) { console.warn('州府恢复失败（重建）：', e); }
 
   Bus.emit('worldRebuilt');
   Bus.emit('selectCiv', state.selectedCivId);

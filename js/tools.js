@@ -691,10 +691,21 @@ function refreshNamingStatus() {
   }
 }
 
+// v7 WASM 性能核心状态
+function refreshWasmStatus() {
+  const el = $('wasmCoreStatus');
+  if (!el) return;
+  const w = state._wasmInfo;
+  el.textContent = w
+    ? `WASM 核心：v${w.version} 已加载（${(w.bytes / 1024).toFixed(1)}KB Rust 寻路引擎 · 军团路径计算加速约 5×）`
+    : 'WASM 核心：未加载（JS 引擎驱动，行为不受影响）';
+}
+
 function refreshCorePanel() {
   refreshAIBackendUI();
   refreshTacticalStatus();
   refreshNamingStatus();
+  refreshWasmStatus();
   const tel = $('telemetryInfo');
   if (tel && state._telemetry) tel.textContent = state._telemetry;
 }

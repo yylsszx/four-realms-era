@@ -7,6 +7,7 @@ import { setOwner, cellX, cellY, T_WATER } from './world.js';
 import { createCiv, borderCells } from './civs.js';
 import { spawnEffect } from './render.js';
 import { suppressCovered } from './armies.js';
+import { governedDistance, provinceOf, centralization } from './provinces.js';
 
 const L = CONFIG.loyalty;
 
@@ -35,7 +36,8 @@ function updateCellLoyalty(civ, i) {
   const g = state.grid;
   if (g.loyalty[i] === 0) g.loyalty[i] = 0.55;
   const cap = civ.capital;
-  const distance = Math.min(2.5, Math.hypot(cellX(i) - cap.x, cellY(i) - cap.y) / (g.cols * 0.12));
+  // v7 州府制：地方治理缓冲——州府就近牧民（governedDistance 取首都/州府较近者）
+  const distance = Math.min(2.5, governedDistance(civ, i) / (g.cols * 0.12));
   const pressure = state.globalPressure / CONFIG.globalPressure.maxPressure;
   const occ = g.occPhase[i]; // 军管期忠诚度低
   let delta = 0.02 * (
@@ -49,6 +51,11 @@ function updateCellLoyalty(civ, i) {
   );
   if (civ.goldenAge > 60) delta += 0.004;
   if ((civ.darkAge || 0) > 60) delta -= 0.003;   // 黑暗时代：离心离德
+  // v7 州民兵治安：组织度高的州 → 州内格忠诚微升
+  const p = provinceOf(i);
+  if (p && p.civ === civ.id) delta += 0.003 * p.militia;
+  // v7 中央集权：高集权 → 远土离心（距离项二次惩罚，上限 0.008）
+  if (distance > 1.4 && centralization() > 0.65) delta -= 0.004 * (centralization() - 0.65) / 0.35 * Math.min(1, distance - 1.4);
   g.loyalty[i] = U.clamp(g.loyalty[i] + delta, 0.05, 0.97);
 }
 

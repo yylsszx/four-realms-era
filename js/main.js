@@ -15,12 +15,14 @@ import { Neural } from './ai_neural.js';
 import { NameNeural } from './name_neural.js';
 import { militaryTick, occupationTick, checkAnnexations } from './military.js';
 import { armiesTick, initArmies } from './armies.js';
+import { provincesTick, initProvinces, serializeProvinces, deserializeProvinces } from './provinces.js';
 import { diplomacyTick, updateContacts } from './diplomacy.js';
 import { pressureTick, techWaveTick, cycleTick, issueTick, memeticsTick, riftsTick, snapshotTick, randomEventsTick, dominanceTick } from './global.js';
 import { wondersTick } from './wonders.js';
 import { openWorkshop } from './workshop.js';
 import { P } from './params.js';
 import './nn_tactical.js';   // v6：军团战术神经网（自加载自校验，失败回落规则教师）
+import { Wasm } from './wasm.js';   // v7：WASM 性能核心（失败自动 JS 引擎）
 
 let $ = (id) => document.getElementById(id);
 let lastFrame = 0, acc = 0, uiAcc = 0, fpsAcc = 0, fpsCount = 0;
@@ -37,6 +39,7 @@ function doTick() {
   armiesTick();              // v5 可视集团军（开关关闭时为空跑）
   militaryTick();            // 战争结算（预算限流）
   occupationTick();          // 占领阶段推进
+  if (t % 10 === 0) provincesTick();   // v7 地方政府（州府治理）
   diplomacyTick();          // 关系漂移 / 条约 / 贸易
   coloniesTick();            // 殖民地补给
   figuresTick();             // 伟人
@@ -113,10 +116,13 @@ function boot() {
 
   // 神经决策模型：异步加载（加载完成前 Q 表后端自然兜底）
   Neural.load().then(() => Bus.emit('aiBackend'));
+  // v7 WASM 性能核心：异步加载（失败自动 JS 引擎）
+  Wasm.load();
   // 神经国名引擎：异步加载（未就绪期间自动用旧词池）
   NameNeural.load().then(() => Bus.emit('nnNamingReady'));
   // v5 可视集团军：Bus 事件挂接（宣战动员/停战复员/灭国收兵）
   initArmies();
+  initProvinces();   // v7 地方政府（Bus 挂接）
   // v5 创造工坊：开局页入口（boot 期即可用，无需先开局）
   $('setupWorkshopBtn').addEventListener('click', () => openWorkshop());
 
@@ -132,6 +138,7 @@ function boot() {
       initChronicleFilter();
       initTools();
       initSaveLoad();
+      try { deserializeProvinces(null); } catch (_) {}   // v7：新档初始化 state.provinces
       gameRunning = true;
       // v6 性能模式偏好恢复
       try {

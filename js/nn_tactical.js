@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════
-// nn_tactical.js — 军团战术神经网络（fourrealms_tactical_v1）浏览器推理
+// nn_tactical.js — 军团战术神经网络（fourrealms_tactical_v2）浏览器推理
 //
 // 每支军团「自己的脑」：36 维战术观测 → 8 任务分布
 //   advance 推进 / siege 围攻 / intercept 截击 / defend 戍边
@@ -13,7 +13,7 @@ import { parseBin, linear, silu, softmaxInPlace } from './nn.js';
 import { state, Bus, addEvent } from './core.js';
 import { registerTacticalNet } from './armies.js';
 
-const MODEL_BASE = 'models/fourrealms_tactical_v1';
+const MODEL_BASE = 'models/fourrealms_tactical_v2';
 const PARITY_TOL = 2e-3;
 const OBS_DIM = 36;
 const ACTIONS = ['advance', 'siege', 'intercept', 'defend', 'suppress', 'drill', 'rest', 'retreat'];
