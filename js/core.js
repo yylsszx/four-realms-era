@@ -285,10 +285,31 @@ export const state = {
   tradeRoutes: [],          // 贸易路线（diplomacy 重建）
 
   // ── v5 ──
-  armies: [],               // 可视集团军（armies.js；开发者模式开启后才有实体）
-  armySystem: { enabled: false, nextId: 1 },
+  armies: [],               // 集团军（armies.js；开启后常备存在——战时动员扩编、和平戍边维稳）
+  armySystem: {
+    enabled: false, nextId: 1,
+    // v6 常备军团参数（天机阁·法则注册表接管）
+    standingShare: 0.22,     // 常备军力切片比例
+    maxPerCiv: 4,            // 每文明军团上限
+    upkeepMul: 1.0,          // 维持费倍率
+    suppressGain: 0.004,     // 维稳任务每回合抬升的格子忠诚
+    expDecayEvery: 60,       // 久疏战阵经验衰减周期（回合）
+    interceptRadius: 6,     // 截击任务搜索半径（格）
+    tacticalNet: true,       // 战术神经网开关（模型就绪时生效）
+  },
   nnNaming: true,           // 神经国名引擎（开发者模式可关；关闭后回旧词池）
   commandMode: null,        // 军令模式：{armyId}（点选军队后点地下达目标）
+
+  // ── v6 ──
+  endings: {
+    enabled: true,           // 世界结局总开关（关 = 纯沙盒）
+    transcend: true,         // 结局达成后转场为新纪元继续演化（而非终局弹窗）
+    era: 1,                  // 当前纪元（奇点/大一统转场 +1）
+    achieved: [],            // 已达成的结局记录 { type, turn, era }
+    lastApocalypse: -9999,
+    lastTranscend: -9999,
+  },
+  aiRuntime: {},             // 决策 AI 运行时参数（params.js 注册表接管；空 = 内置缺省）
 
   toastQueue: [],
   lastAutosave: 0,

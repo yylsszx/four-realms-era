@@ -19,6 +19,8 @@ import { diplomacyTick, updateContacts } from './diplomacy.js';
 import { pressureTick, techWaveTick, cycleTick, issueTick, memeticsTick, riftsTick, snapshotTick, randomEventsTick, dominanceTick } from './global.js';
 import { wondersTick } from './wonders.js';
 import { openWorkshop } from './workshop.js';
+import { P } from './params.js';
+import './nn_tactical.js';   // v6：军团战术神经网（自加载自校验，失败回落规则教师）
 
 let $ = (id) => document.getElementById(id);
 let lastFrame = 0, acc = 0, uiAcc = 0, fpsAcc = 0, fpsCount = 0;
@@ -120,6 +122,8 @@ function boot() {
 
   initSetup((opts) => {
     startNewGame(opts);
+    // v6：参数快照（本局默认基准——重置/导入导出的锚点）
+    try { P.snapshotDefaults(); } catch (_) {}
     if (!gameRunning) {
       // 首次开局：初始化渲染与交互
       initRender(canvas, minimap);
@@ -129,6 +133,11 @@ function boot() {
       initTools();
       initSaveLoad();
       gameRunning = true;
+      // v6 性能模式偏好恢复
+      try {
+        const prefs = JSON.parse(localStorage.getItem('fourRealms_devPrefs') || '{}');
+        if (prefs.perf) document.body.classList.add('perf');
+      } catch (_) {}
     } else {
       // 重开新世界
       rebuildWorld();
@@ -143,7 +152,7 @@ function boot() {
     requestAnimationFrame((ts) => { lastFrame = ts; });
   });
 
-  // 速度控制
+// 速度控制（v6：滑杆移至底部时间坞，逻辑不变）
   $('speedControl').addEventListener('input', (e) => {
     state.speed = +e.target.value;
     $('speedValue').textContent = state.speed;
@@ -178,6 +187,7 @@ function boot() {
       case 'Minus': case 'NumpadSubtract': zoomStep(1 / 1.3); break;
       case 'KeyF': fitWorld(false); break;
       case 'KeyH': $('toggleUI').click(); break;
+      case 'KeyG': $('devModeBtn').click(); break;   // v6：天机阁热键
     }
   });
 

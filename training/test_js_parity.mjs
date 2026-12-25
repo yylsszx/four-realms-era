@@ -4,12 +4,13 @@
 import { readFileSync } from 'node:fs';
 import { Net } from '../js/nn.js';
 
-const MJ_PATH = new URL('../models/fourrealms_policy_v3.json', import.meta.url);
-const BIN_PATH = new URL('../models/fourrealms_policy_v3.bin', import.meta.url);
+const MODEL = process.argv[2] || 'fourrealms_policy_v4';
+const MJ_PATH = new URL(`../models/${MODEL}.json`, import.meta.url);
+const BIN_PATH = new URL(`../models/${MODEL}.bin`, import.meta.url);
 
 const mj = JSON.parse(readFileSync(MJ_PATH, 'utf8'));
 const binBuf = readFileSync(BIN_PATH);   // Node Buffer
-const net = new Net(binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength));
+const net = new Net(binBuf.buffer.slice(binBuf.byteOffset, binBuf.byteOffset + binBuf.byteLength), mj.arch);   // v4：架构随 manifest
 
 let worst = 0;
 for (const [i, v] of mj.testVectors.entries()) {

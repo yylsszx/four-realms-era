@@ -1,5 +1,5 @@
 // ═══════════════════════════════════════════════════════════
-// ai_features.js — 神经决策系统 · 共享观测特征层（单一事实来源）v3
+// ai_features.js — 神经决策系统 · 共享观测特征层（单一事实来源）v4
 //
 // 供三方共用，保证「训练数据 ↔ 浏览器推理」观测空间完全一致：
 //   1. training/collect.mjs   无头对局数据采集（教师 = Q表AI）
@@ -7,13 +7,14 @@
 //   3. training/model.py      网络结构按此维度定义（经 manifest 校验）
 //
 // 架构（MicroStar 式 AlphaStar-lite，适配文明引擎）：
-//   观测 = [自身实体向量 48d] + [邻邦实体 7×20d] + [全局向量 11d]
+//   观测 = [自身实体向量 56d] + [邻邦实体 7×22d] + [全局向量 12d]
 //   动作 = 宏观国策(5) → 战和(3×邻邦) / 学说(5×邻邦) / 政策(4) / 扩张门(1)  自回归
 //
-// v3 相对 v2 的增强（战争体系深度）：
-//   pair  +1:  对方对我行使的战争学说（交战时 (1..5)/5，否则 0）
-//   global +1: 伟业动能（已落成伟业数/7）
-//   新增学说头 head_doctrine：5 学说 × 7 邻邦槽（与战和头同构，目标邦强制入槽 0）
+// v4 相对 v3 的增强（军团探针）：
+//   self  +8: 常备军团数 / 兵力军力比 / 均士气 / 均经验 / 前线敌军暴露 / 维稳覆盖 / 作战军占比 / 维持负担
+//            —— 军团是文明主网络的「探针」：把前线与军制的实况注入决策
+//   pair  +2: 对方常备军团数 / 对方前线军团暴露
+//   global +1: 世界军团活跃度
 //
 // 规范：所有特征有界（约 [-2, 2]），NaN/Infinity 一律归零。
 // ═══════════════════════════════════════════════════════════
@@ -21,11 +22,12 @@ import { CONFIG, state, U } from './core.js';
 import { civStrength, centroid } from './civs.js';
 import { relOf, hasTreaty, treatiesOf, warsOf } from './diplomacy.js';
 import { doctrineOf } from './warfare.js';
+import { armyProbeFeatures } from './armies.js';
 
-export const SPEC_VERSION = 'v3';
-export const SELF_DIM = 48;
-export const PAIR_DIM = 20;
-export const GLOBAL_DIM = 11;
+export const SPEC_VERSION = 'v4';
+export const SELF_DIM = 56;
+export const PAIR_DIM = 22;
+export const GLOBAL_DIM = 12;
 export const MAX_OTHERS = 7;
 export const N_STRATEGIES = 5;
 export const N_DOCTRINES = 5;
@@ -56,6 +58,15 @@ export const FEATURE_SPEC = {
     'milPopRatio',           // 军政比（军力/人口）
     'stageProgress',         // 时代演进进度
     'cycleProsperity', 'cycleRecession', 'cycleDepression', 'cycleRecovery', // one-hot ×4
+    // ── v4 增量：军团探针（8 维）──
+    'legionCount',           // 常备军团数
+    'legionTroopRatio',      // 军团兵力 / 军力
+    'legionMorale',          // 军团均士气
+    'legionExp',             // 军团均经验
+    'legionExposure',        // 前线敌军暴露（敌军近我质心）
+    'legionSuppress',        // 维稳覆盖（维稳军数）
+    'legionCombat',          // 作战军占比
+    'legionUpkeep',          // 军团维持负担
   ],
   pair: [
     'relPowerLog', 'relScore', 'atWar', 'warLead', 'alliance',
@@ -69,6 +80,9 @@ export const FEATURE_SPEC = {
     'ourTreatyCount',        // 双边有效条约数
     // ── v3 增量：战争学说 ──
     'theirDoctrine',         // 对方对我行使的战争学说（交战 (1..5)/5，否则 0）
+    // ── v4 增量：军团探针（2 维）──
+    'theirLegions',          // 对方常备军团数 / 6
+    'theirExposure',         // 对方前线军团暴露
   ],
   global: [
     'pressure', 'phase', 'waveIndex', 'waveActive',
@@ -78,6 +92,8 @@ export const FEATURE_SPEC = {
     'dominantSuppression',   // 支配国压制（世界规模张力）
     // ── v3 增量 ──
     'wonderMomentum',        // 伟业动能（已落成伟业数/7）
+    // ── v4 增量 ──
+    'legionActivity',        // 世界军团活跃度（总数/30）
   ],
 };
 
@@ -104,7 +120,7 @@ export function updateTrendSnap(civ) {
   };
 }
 
-// ─────────────────────────── 自身特征（48 维） ───────────────────────────
+// ─────────────────────────── 自身特征（56 维） ───────────────────────────
 export function extractSelf(civ, out = new Float32Array(SELF_DIM)) {
   out.fill(0);
   const wars = warsOf(civ.id);
@@ -183,10 +199,13 @@ export function extractSelf(civ, out = new Float32Array(SELF_DIM)) {
   const st = CONFIG.stages[civ.stage], next = CONFIG.stages[civ.stage + 1];
   out[42] = next ? fin(U.clamp((civ.tech - st.tech) / (next.tech - st.tech), -0.2, 1)) : 1;
   out[43 + (CYCLE_IDX[state.cycle.phase] ?? 0)] = 1;
+  // ── v4 增量：军团探针（48..55）──
+  const probe = armyProbeFeatures(civ);   // 军团 = 主网络的探针
+  out.set(probe, 48);
   return out;
 }
 
-// ─────────────────────────── 双边特征（19 维） ───────────────────────────
+// ─────────────────────────── 双边特征（22 维） ───────────────────────────
 export function extractPair(civ, other, out = new Float32Array(PAIR_DIM)) {
   out.fill(0);
   const myS = civStrength(civ), oS = civStrength(other);
@@ -223,10 +242,14 @@ export function extractPair(civ, other, out = new Float32Array(PAIR_DIM)) {
   // ── v3 增量：对方对我行使的战争学说（0 = 无交战/未定）
   const doc = r?.war ? doctrineOf(other.id, r) : -1;
   out[19] = fin((doc + 1) / 5);
+  // ── v4 增量：对方军团探针（20..21）──
+  const oLegions = state.armies.filter(a => a.civ === other.id && !a._dead);
+  out[20] = fin(Math.min(oLegions.length, 6) / 6);
+  out[21] = fin(Math.min(oLegions.filter(a => a.mission === 'advance' || a.mission === 'siege' || a.mission === 'intercept').length, 4) / 4);
   return out;
 }
 
-// ─────────────────────────── 全局特征（10 维） ───────────────────────────
+// ─────────────────────────── 全局特征（12 维） ───────────────────────────
 export function extractGlobal(out = new Float32Array(GLOBAL_DIM)) {
   out.fill(0);
   out[0] = fin(state.globalPressure / CONFIG.globalPressure.maxPressure);
@@ -245,12 +268,14 @@ export function extractGlobal(out = new Float32Array(GLOBAL_DIM)) {
   // ── v3 增量：伟业动能 ──
   const wonders = state.wonders || [];
   out[10] = fin(Math.min(7, wonders.filter(w => w.done).length) / 7);
+  // ── v4 增量：世界军团活跃度 ──
+  out[11] = fin(Math.min(state.armies?.length || 0, 30) / 30);
   return out;
 }
 
 // ─────────────────────────── 组装完整观测 ───────────────────────────
 // opts.include: 需强制纳入实体槽的文明 id（战和评估的目标邦交，排在最前）
-// 返回 { self, others[7×19], mask[7], global } —— 与 PyTorch 输入一一对应
+// 返回 { self, others[7×22], mask[7], global } —— 与 PyTorch 输入一一对应
 export function buildObs(civ, opts = {}) {
   const include = opts.include || [];
   const g = state.grid;

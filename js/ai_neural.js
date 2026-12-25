@@ -2,7 +2,8 @@
 // ai_neural.js — 神经决策后端适配器（PyTorch → 浏览器）
 //
 // 职责：
-//   1. 加载 models/fourrealms_policy_v3.{json,bin}（PyTorch 训练产物）
+//   1. 加载 models/fourrealms_policy_v4.{json,bin}（PyTorch 训练产物；
+//      v4 观测含军团探针通道——军团是主网络的眼睛）
 //   2. 加载即自检：用 manifest 内置测试向量做 JS↔PyTorch 数值一致性校验，
 //      最大偏差 > 2e-3 即拒绝启用（绝不带病上线）；
 //   3. 校验特征维度与 js/ai_features.js 一致；
@@ -11,11 +12,11 @@
 // 安全性：任何异常都只会让 Neural.ready = false，游戏自动回落 Q 表后端，
 // 决策系统永不因模型问题而崩溃。
 // ═══════════════════════════════════════════════════════════
-import { Net, NN_ARCH } from './nn.js';
+import { Net } from './nn.js';
 import { state } from './core.js';
 import { buildObs, SELF_DIM, PAIR_DIM, GLOBAL_DIM, MAX_OTHERS, N_STRATEGIES, N_DOCTRINES, SPEC_VERSION } from './ai_features.js';
 
-const MODEL_BASE = 'models/fourrealms_policy_v3';
+const MODEL_BASE = 'models/fourrealms_policy_v4';
 const PARITY_TOL = 2e-3;
 
 // 决策概率：一次前向 → 五个动作头的分布
@@ -61,9 +62,8 @@ export const Neural = {
       const d = mj.dims || {};
       if (d.self !== SELF_DIM || d.pair !== PAIR_DIM || d.global !== GLOBAL_DIM
         || d.maxOthers !== MAX_OTHERS || d.strategies !== N_STRATEGIES) throw new Error('特征维度不匹配');
-      if (mj.arch && (mj.arch.dModel !== NN_ARCH.dModel || mj.arch.nLayers !== NN_ARCH.nLayers
-        || mj.arch.nHeads !== NN_ARCH.nHeads)) throw new Error('网络结构不匹配');
-      const net = new Net(bin);
+      const arch = mj.arch || null;   // v4：架构随 manifest（nn.js 参数化）
+      const net = new Net(bin, arch);
       // 加载即数值自检：JS 前向 vs manifest 内置的 PyTorch 期望输出
       const maxDiff = this._parityCheck(net, mj.testVectors || []);
       if (maxDiff > PARITY_TOL) throw new Error(`数值一致性校验失败（max |Δ| = ${maxDiff.toExponential(2)} > ${PARITY_TOL}）`);

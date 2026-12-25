@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
-<meta name="description" content="四界纪元·文明模拟器 — 四大种族、五种政体、战争外交、模因演化、因果律干预的大规模文明模拟沙盒">
+<meta name="description" content="四界纪元·文明模拟器 — 四大种族、五种政体、常备军团、战争外交、模因演化、因果律干预的大规模文明模拟沙盒">
 <title>四界纪元 · 文明模拟器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%2305070a'/%3E%3Cpath d='M16 4l3.5 7.5L27 13l-5.5 5 1.5 8-7-4-7 4 1.5-8L5 13l7.5-1.5z' fill='%23d4a843'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
@@ -11,15 +11,27 @@
 <body>
 <div class="crt-effect" id="crtEffect"></div>
 
-<!-- ═══════════════════ 开局设置 ═══════════════════ -->
+<!-- ═══════════════════ 开局设置（v6 重排：预设置顶 · CTA 常驻 · JSON 折叠） ═══════════════════ -->
 <div id="gameSetup">
   <div class="setup-inner">
     <div class="setup-title">
       <div class="setup-logo">✦ 四界纪元 ✦</div>
-      <div class="setup-sub">文明模拟器 · 全面重构版</div>
+      <div class="setup-sub">文明模拟器 · 常备军团纪元</div>
     </div>
+
+    <!-- 快速开局预设（置顶：先选剧本，再微调参数） -->
     <div class="setup-section">
-      <h3>◈ 基础参数</h3>
+      <h3>◈ 开局剧本</h3>
+      <div class="preset-cards">
+        <button class="preset-card" data-preset="classic" type="button"><span class="pc-name">经典开局</span><span class="pc-hint">标准四界 · 均衡演化</span></button>
+        <button class="preset-card" data-preset="chaos" type="button"><span class="pc-name">乱世烽烟</span><span class="pc-hint">多文明高压 · 战火连年</span></button>
+        <button class="preset-card" data-preset="peace" type="button"><span class="pc-name">黄金纪元</span><span class="pc-hint">物阜民丰 · 修文偃武</span></button>
+        <button class="preset-card" data-preset="darkforest" type="button"><span class="pc-name">黑暗森林</span><span class="pc-hint">贫瘠险恶 · 生存竞争</span></button>
+      </div>
+    </div>
+
+    <div class="setup-section">
+      <h3>◈ 世界参数</h3>
       <div class="setup-row"><span class="setup-label">地图宽度(像素)</span><input class="setup-input" id="setupWorldWidth" type="number" value="1200" min="600" max="2400" step="100"></div>
       <div class="setup-row"><span class="setup-label">地图高度(像素)</span><input class="setup-input" id="setupWorldHeight" type="number" value="800" min="400" max="1600" step="100"></div>
       <div class="setup-row"><span class="setup-label">初始文明数</span><input class="setup-input" id="setupInitialCivs" type="number" value="5" min="1" max="20"></div>
@@ -27,18 +39,14 @@
       <div class="setup-row"><span class="setup-label">事件频率</span><input class="setup-input" id="setupEventFrequency" type="range" min="0.5" max="2.0" step="0.1" value="1.0"><span class="setup-val" id="setupEventFrequencyVal">1.0</span></div>
       <div class="setup-row"><span class="setup-label">地形起伏</span><input class="setup-input" id="setupTerrain" type="range" min="0.3" max="1.0" step="0.05" value="0.6"><span class="setup-val" id="setupTerrainVal">0.6</span></div>
       <div class="setup-row"><span class="setup-label">世界种子</span><input class="setup-input setup-seed" id="setupSeed" type="text" value=""><button class="mini-btn" id="randomSeedBtn" type="button">随机</button></div>
-      <div class="setup-row preset-row">
-        <button class="preset-chip" data-preset="classic" type="button">经典开局</button>
-        <button class="preset-chip" data-preset="chaos" type="button">乱世烽烟</button>
-        <button class="preset-chip" data-preset="peace" type="button">黄金纪元</button>
-        <button class="preset-chip" data-preset="darkforest" type="button">黑暗森林</button>
-      </div>
     </div>
-    <div class="setup-section">
-      <h3>◈ 种族模组 (JSON)</h3>
+
+    <details class="setup-section setup-advanced">
+      <summary><h3>◈ 高级：种族模组 (JSON)</h3></summary>
       <textarea id="modText" spellcheck="false"></textarea>
       <div class="mod-hint" id="modHint">提示：可修改各族数值。缺失字段将自动以默认值补全。</div>
-    </div>
+    </details>
+
     <div class="setup-section">
       <h3>◈ 创造工坊</h3>
       <div class="workshop-entry">
@@ -46,12 +54,14 @@
         <button class="workshop-open-chip" id="setupWorkshopBtn" type="button">✦ 打开创造工坊</button>
       </div>
     </div>
+
     <div class="setup-section setup-intro">
       <h3>◈ 世界观</h3>
-      <p>四界交汇之地——<span class="race-human">人类</span>、<span class="race-calamity">灾厄</span>、<span class="race-nether">下界</span>、<span class="race-end">末地</span>四大种族并起，禅让、世袭、神权、部落、共和五种政体轮回更替。疆域易主、文明兴灭、模因传播、技术浪潮席卷全球……而您，执掌天机阁，握有因果律之力。</p>
+      <p>四界交汇之地——<span class="race-human">人类</span>、<span class="race-calamity">灾厄</span>、<span class="race-nether">下界</span>、<span class="race-end">末地</span>四大种族并起，禅让、世袭、神权、部落、共和五种政体轮回更替。常备军团戍边维稳，集团军开赴前线；疆域易主、文明兴灭、模因传播、技术浪潮席卷全球……而您，执掌天机阁，握有因果律之力。</p>
     </div>
     <div class="setup-error" id="setupError"></div>
-    <button id="startGameBtn" type="button">点燃新纪元</button>
+    <!-- CTA 常驻：跟随滚动，始终可见 -->
+    <div class="setup-cta-wrap"><button id="startGameBtn" type="button">点燃新纪元</button></div>
   </div>
 </div>
 
@@ -71,34 +81,38 @@
     <span id="topCycle">周期 · 繁荣</span>
     <span class="top-sep">·</span>
     <span id="topWave">浪潮 · 前夜</span>
-    <span class="top-sep">·</span>
-    <span id="topFps">-- fps</span>
+    <span class="top-sep dev-only" id="topFpsWrap">·</span>
+    <span id="topFps" class="dev-only">-- fps</span>
   </div>
 
-  <!-- 左侧：文明情报 + 事件日志 -->
+  <!-- 左侧：统一侧栏（世界总览 ⇄ 文明情报 + 事件流，单一视觉容器） -->
   <div id="uiPanel">
     <div id="infoPanel" class="hidden">
       <div class="panel-header">
         <span id="civName">—</span>
-        <button class="icon-btn" id="closeInfoBtn" title="关闭">✕</button>
+        <button class="icon-btn" id="closeInfoBtn" title="返回世界总览">✕</button>
       </div>
       <div class="tab-container" id="tabContainer">
+        <div class="tab-group-label">内政</div>
         <div class="tab active" data-tab="overview">概览</div>
-        <div class="tab" data-tab="diplomacy">外交</div>
         <div class="tab" data-tab="development">发展</div>
-        <div class="tab" data-tab="government">中央政府</div>
-        <div class="tab" data-tab="military">军事</div>
-        <div class="tab" data-tab="wonders">伟业</div>
         <div class="tab" data-tab="economy">经济</div>
-        <div class="tab" data-tab="colonies">殖民地</div>
-        <div class="tab" data-tab="treaties">条约</div>
         <div class="tab" data-tab="figures">伟人</div>
+        <div class="tab-group-label">军政</div>
+        <div class="tab tab-war" data-tab="military">军事·军团</div>
+        <div class="tab" data-tab="diplomacy">外交</div>
+        <div class="tab" data-tab="treaties">条约</div>
         <div class="tab" data-tab="genocide">种族政策</div>
+        <div class="tab-group-label">世界</div>
+        <div class="tab" data-tab="wonders">伟业</div>
+        <div class="tab" data-tab="colonies">殖民地</div>
         <div class="tab" data-tab="pressure">全球压力</div>
+        <div class="tab" data-tab="globalissues">全球议题</div>
         <div class="tab" data-tab="causality">因果律</div>
         <div class="tab" data-tab="memetics">模因演化</div>
+        <div class="tab-group-label">史册</div>
+        <div class="tab" data-tab="government">中央政府</div>
         <div class="tab" data-tab="techwave">技术浪潮</div>
-        <div class="tab" data-tab="globalissues">全球议题</div>
         <div class="tab" data-tab="chronicle">编年史</div>
       </div>
       <div class="tab-content active" id="overviewTab"><div id="civDetails"></div></div>
@@ -129,13 +143,22 @@
   <!-- UI 收纳按钮（独立于 uiPanel 之外，常驻可点：隐藏面板后仍可唤回） -->
   <button id="toggleUI" title="收纳/展开情报面板（H 键）">☰</button>
 
-  <!-- 左下：时间与全局控制 -->
+  <!-- 底部中央时间坞（v6：暂停/倍速/回合常驻，主流沙盒范式） -->
+  <div id="timeDock">
+    <button id="pauseBtn" title="暂停 / 继续（空格）">⏸</button>
+    <div class="time-mid">
+      <span id="dockTurn" class="dock-turn">纪元 1 · 0 回合</span>
+      <div class="dock-speed">
+        <input type="range" id="speedControl" min="1" max="10" value="5" title="时间流速">
+        <span class="dock-speed-val">×<span id="speedValue">5</span></span>
+      </div>
+    </div>
+    <button id="devModeBtn" class="dock-accent" title="天机阁：神明工具 · 万法之门（G 键）">☰ 天机阁</button>
+  </div>
+
+  <!-- 左下：全局工具坞（低频操作） -->
   <div id="speedControls">
-    <div class="slider-container"><label for="speedControl">时间流速 ×<span id="speedValue">5</span></label><input type="range" id="speedControl" min="1" max="10" value="5"></div>
     <div class="speed-btns">
-      <button id="pauseBtn">⏸ 暂停</button>
-      <button id="devModeBtn">天机阁</button>
-      <button id="dynamicControlsBtn">动态调节</button>
       <button id="playerActionBtn">文明行动</button>
       <button id="saveLoadBtn">存档/读档</button>
       <button id="workshopBtn" title="创造工坊：文明 / 世界 mod 制作与分享">创造工坊</button>
@@ -156,90 +179,88 @@
     <div class="ctrl-row"><button id="fitViewBtn" title="纵览全局">⤢</button></div>
   </div>
 
-  <!-- 天机阁 -->
-  <div id="devTools">
-    <div class="panel-header">天机阁 <span class="panel-sub">· 神之视角</span></div>
-    <div class="advanced-controls">
-      <button id="spawnCiv">创造文明</button><button id="weakenCiv">削弱指定文明</button>
-      <button id="triggerCrisis">随机天灾(经济)</button><button id="triggerRebellion">引发叛乱</button>
-      <button id="wipeCiv">抹除文明</button><button id="boostCiv">赐福文明</button>
-      <button id="forceExpansion">强制扩张</button><button id="forceColonization">强制殖民</button>
-      <button id="forceMigration">强制迁移</button><button id="forceUnification">强制统一</button>
-      <button id="proposeTreatyBtn">提议条约</button><button id="triggerGenocideBtn">种族大屠杀</button>
-      <button id="toggleAssimilationBtn">切换强制同化</button><button id="spawnFigureBtn">天降伟人</button>
-      <button id="triggerWaveBtn">引发技术浪潮</button><button id="triggerIssueBtn">召开全球议题</button>
-      <button id="endAllWarsBtn">天下止戈</button><button id="forcePeaceTermsBtn">强制和谈(需双方交战)</button>
-      <button id="startWonderBtn">天启伟业</button><button id="boostWonderBtn">催化伟业(8✦)</button>
-      <button id="paradoxPurgeBtn">净化悖论裂隙(10✦)</button>
-      <button id="causalityRevertBtn">因果回溯(5✦)</button><button id="causalityEraseBtn">历史重构(30✦)</button>
-      <button id="causalityReformBtn">制度改革(10✦)</button><button id="causalityTechBtn">技术加速(8✦)</button>
+  <!-- ═══════════ 天机阁 2.0「万象中枢」：右侧抽屉 · 四页签 ═══════════ -->
+  <div id="tianjiDrawer">
+    <div class="tj-head">
+      <span class="tj-title">☰ 天机阁<span class="tj-sub">· 万象中枢</span></span>
+      <button class="icon-btn" id="closeTianji" title="关闭（Esc）">✕</button>
     </div>
-    <div class="target-selection">
-      <label for="targetCivSelect">目标文明 A</label><select id="targetCivSelect" class="target-select"></select>
-      <label for="targetCivSelect2" style="margin-top:5px">目标文明 B</label><select id="targetCivSelect2" class="target-select"></select>
-      <label for="treatyTypeSelect" style="margin-top:5px">条约类型</label>
-      <select id="treatyTypeSelect" class="target-select">
-        <option value="whole">整块割让</option><option value="dispersed">分散割让</option>
-        <option value="capital">割让首都</option><option value="colony">割让殖民地</option>
-        <option value="border">割让首都周边</option><option value="vassal">附庸条约</option>
-        <option value="reparation">战争赔款</option><option value="military_access">军事通行权</option>
-        <option value="alliance">军事联盟</option><option value="non_aggression">互不侵犯</option>
-        <option value="tech_share">科技共享</option><option value="resource_aid">资源援助</option>
-        <option value="cultural_exchange">文化交流</option><option value="economic_union">经济同盟</option>
-      </select>
+    <div class="tj-tabs">
+      <div class="tj-tab active" data-tj="decree">神令</div>
+      <div class="tj-tab" data-tj="law">法则</div>
+      <div class="tj-tab" data-tj="units">单位</div>
+      <div class="tj-tab" data-tj="core">中枢</div>
     </div>
-    <div class="target-selection" style="margin-top:6px">
-      <label>实验特性（v5）</label>
-      <label class="dev-toggle"><input type="checkbox" id="armySystemToggle"> 可视军队系统（战旗集团军 · 征募/行军/野战/围攻）</label>
-      <label class="dev-toggle"><input type="checkbox" id="nnNamingToggle" checked> 神经国名引擎（GRU 字符模型 · 关闭则用旧词池）</label>
-      <div class="small muted" id="nnNamingStatus" style="margin-top:3px">命名引擎：加载中…</div>
-    </div>
-    <div class="slider-container"><label for="weakenPercent">削弱百分比：<span id="weakenPercentValue">50%</span></label><input type="range" id="weakenPercent" min="0" max="100" value="50"></div>
-    <div class="slider-container"><label for="expansionRate">扩张速度：<span id="expansionRateValue">5</span></label><input type="range" id="expansionRate" min="1" max="10" value="5"></div>
-    <div class="slider-container"><label for="attackFrequency">攻击频率：<span id="attackFrequencyValue">8</span></label><input type="range" id="attackFrequency" min="1" max="10" value="8"></div>
-    <div class="target-selection">
-      <label>定向经济危机（可多选）</label>
-      <div id="crisisMultiSelect" class="crisis-multiselect"></div>
-      <button id="applyCrisisBtn" style="margin-top:6px">引发经济危机(选中文明)</button>
-    </div>
-    <button id="closeDevTools" class="wide-btn">关闭天机阁</button>
-  </div>
 
-  <!-- 动态调节器 -->
-  <div id="dynamicControls">
-    <div class="panel-header">四界动态调节器</div>
-    <div class="control-group"><div class="control-title">扩张性调节</div>
-      <div class="control-item"><div class="control-label"><span>扩张性</span><span class="control-value" id="expansionValue">1.00</span></div><input type="range" id="expansionControl" min="0.1" max="5.0" step="0.1" value="1.0"></div>
-      <div class="control-item"><div class="control-label"><span>扩张频率</span><span class="control-value" id="expansionFreqValue">1.00</span></div><input type="range" id="expansionFreqControl" min="0.1" max="5.0" step="0.1" value="1.0"></div>
-      <div class="control-item"><div class="control-label"><span>扩张速度</span><span class="control-value" id="expansionSpeedValue">1.00</span></div><input type="range" id="expansionSpeedControl" min="0.1" max="5.0" step="0.1" value="1.0"></div></div>
-    <div class="control-group"><div class="control-title">军事调节</div>
-      <div class="control-item"><div class="control-label"><span>军事反应速度</span><span class="control-value" id="militaryResponseValue">1.00</span></div><input type="range" id="militaryResponseControl" min="0.1" max="5.0" step="0.1" value="1.0"></div>
-      <div class="control-item"><div class="control-label"><span>军事力量增长</span><span class="control-value" id="militaryGrowthValue">1.00</span></div><input type="range" id="militaryGrowthControl" min="0.1" max="5.0" step="0.1" value="1.0"></div></div>
-    <div class="control-group"><div class="control-title">经济与发展调节</div>
-      <div class="control-item"><div class="control-label"><span>经济发展速度</span><span class="control-value" id="economyGrowthValue">1.00</span></div><input type="range" id="economyGrowthControl" min="0.1" max="5.0" step="0.1" value="1.0"></div>
-      <div class="control-item"><div class="control-label"><span>实力发展速度</span><span class="control-value" id="strengthGrowthValue">1.00</span></div><input type="range" id="strengthGrowthControl" min="0.1" max="5.0" step="0.1" value="1.0"></div>
-      <div class="control-item"><div class="control-label"><span>文明智慧发展</span><span class="control-value" id="wisdomGrowthValue">1.00</span></div><input type="range" id="wisdomGrowthControl" min="0.1" max="5.0" step="0.1" value="1.0"></div></div>
-    <div class="control-group"><div class="control-title">文明数量控制</div>
-      <div class="control-item"><div class="control-label"><span>文明数量上限</span><span class="control-value" id="civLimitValue">15</span></div><input type="range" id="civLimitControl" min="0" max="50" step="1" value="15"></div>
-      <div class="control-item"><div class="control-label"><span>新文明生成速率</span><span class="control-value" id="spawnRateValue">1.00</span></div><input type="range" id="spawnRateControl" min="0.0" max="5.0" step="0.1" value="1.0"></div></div>
-    <div class="control-group"><div class="control-title">稳定性调节</div>
-      <div class="control-item"><div class="control-label"><span>稳定度区间下限</span><span class="control-value" id="stabilityMinValue">0.10</span></div><input type="range" id="stabilityMinControl" min="0.01" max="0.5" step="0.01" value="0.1"></div>
-      <div class="control-item"><div class="control-label"><span>稳定度区间上限</span><span class="control-value" id="stabilityMaxValue">0.95</span></div><input type="range" id="stabilityMaxControl" min="0.5" max="1.0" step="0.01" value="0.95"></div></div>
-    <div class="control-group"><div class="control-title">战争胜率因素权重</div>
-      <div class="control-item"><div class="control-label"><span>经济因素</span><span class="control-value" id="economyWeightValue">0.15</span></div><input type="range" id="economyWeightControl" min="0.01" max="0.5" step="0.01" value="0.15"></div>
-      <div class="control-item"><div class="control-label"><span>军事因素</span><span class="control-value" id="militaryWeightValue">0.25</span></div><input type="range" id="militaryWeightControl" min="0.01" max="0.5" step="0.01" value="0.25"></div>
-      <div class="control-item"><div class="control-label"><span>稳定度</span><span class="control-value" id="stabilityWeightValue">0.10</span></div><input type="range" id="stabilityWeightControl" min="0.01" max="0.5" step="0.01" value="0.1"></div>
-      <div class="control-item"><div class="control-label"><span>文化强度</span><span class="control-value" id="cultureWeightValue">0.10</span></div><input type="range" id="cultureWeightControl" min="0.01" max="0.5" step="0.01" value="0.1"></div>
-      <div class="control-item"><div class="control-label"><span>国家凝聚力</span><span class="control-value" id="cohesionWeightValue">0.10</span></div><input type="range" id="cohesionWeightControl" min="0.01" max="0.5" step="0.01" value="0.1"></div>
-      <div class="control-item"><div class="control-label"><span>科技因素</span><span class="control-value" id="techWeightValue">0.20</span></div><input type="range" id="techWeightControl" min="0.01" max="0.5" step="0.01" value="0.2"></div></div>
-    <div class="control-group"><div class="control-title">决策 AI 后端</div>
-      <div class="control-item"><div class="control-label"><span id="aiBackendName">混合集成</span><span class="control-value" id="aiBackendStatus">…</span></div>
-        <div class="preset-buttons"><button class="preset-button" id="aiBackendQtable" title="HRL-IM/CBS 式多层 Q 表（在线强化学习）">Q 表</button><button class="preset-button" id="aiBackendNeural" title="PyTorch 训练导出的 MicroStar 式策略网络（浏览器内推理）">神经网络</button><button class="preset-button" id="aiBackendHybrid" title="神经网络概率 × Q 表 softmax 集成">混合</button></div>
-        <div class="small muted" id="aiBackendInfo" style="margin-top:4px">神经网络：加载中…</div></div></div>
-    <div class="control-group"><div class="control-title">预设方案</div>
-      <div class="preset-buttons"><button class="preset-button" id="presetBalanced">平衡模式</button><button class="preset-button" id="presetAggressive">侵略模式</button><button class="preset-button" id="presetDefensive">防御模式</button><button class="preset-button" id="presetUnification">统一加速</button></div>
-      <div class="preset-buttons"><button class="preset-button" id="presetChaos">混乱模式</button><button class="preset-button" id="presetStagnation">停滞模式</button><button class="preset-button" id="presetReset">重置</button></div></div>
-    <button id="closeDynamicControls" class="wide-btn">关闭</button>
+    <!-- 页签一：神令（动作向导） -->
+    <div class="tj-panel active" id="tjDecree">
+      <div class="tj-target-bar">
+        <div class="tj-target">
+          <label>目标 A</label>
+          <select id="targetCivSelect" class="target-select"></select>
+          <button class="mini-btn tj-pick" id="pickTargetA" title="点击地图选择目标文明">🎯</button>
+        </div>
+        <div class="tj-target">
+          <label>目标 B</label>
+          <select id="targetCivSelect2" class="target-select"></select>
+          <button class="mini-btn tj-pick" id="pickTargetB" title="点击地图选择目标文明">🎯</button>
+          <button class="mini-btn" id="swapTargets" title="交换 A/B">⇄</button>
+        </div>
+      </div>
+      <div id="decreeGroups" class="tj-decree-groups"></div>
+    </div>
+
+    <!-- 页签二：法则（参数注册表：全参数 · 横向分组 + 纵深控制） -->
+    <div class="tj-panel" id="tjLaw">
+      <div class="tj-law-toolbar">
+        <input id="lawSearch" class="law-search" type="text" placeholder="搜索参数…">
+        <button class="mini-btn" id="lawImportBtn">导入</button>
+        <button class="mini-btn" id="lawExportBtn">导出</button>
+        <button class="mini-btn law-reset-all" id="lawResetAllBtn">全部重置</button>
+      </div>
+      <div class="tj-presets" id="lawPresets"></div>
+      <div id="lawGroups" class="tj-law-groups"></div>
+      <input type="file" id="lawImportFile" accept=".json" class="hidden-file">
+    </div>
+
+    <!-- 页签三：单位（实体检视与全方位控制） -->
+    <div class="tj-panel" id="tjUnits">
+      <div class="tj-law-toolbar">
+        <input id="unitSearch" class="law-search" type="text" placeholder="搜索文明 / 军团…">
+        <button class="mini-btn" id="purgeZombiesBtn" title="清除所有僵尸微型文明（人口疆域军力皆枯竭者）">清除僵尸</button>
+      </div>
+      <div id="unitGroups" class="tj-unit-groups"></div>
+    </div>
+
+    <!-- 页签四：中枢（系统开关与 AI 后端） -->
+    <div class="tj-panel" id="tjCore">
+      <div class="tj-core-group">
+        <div class="tj-core-title">决策 AI</div>
+        <div class="tj-core-row"><span id="aiBackendName">混合集成</span><span class="muted small" id="aiBackendStatus">…</span></div>
+        <div class="preset-buttons">
+          <button class="preset-button" id="aiBackendQtable" title="HRL-IM/CBS 式多层 Q 表（在线强化学习）">Q 表</button>
+          <button class="preset-button" id="aiBackendNeural" title="PyTorch 训练导出的 MicroStar 式策略网络（浏览器内推理）">神经网络</button>
+          <button class="preset-button" id="aiBackendHybrid" title="神经网络概率 × Q 表 softmax 集成">混合</button>
+        </div>
+        <div class="small muted" id="aiBackendInfo" style="margin-top:4px">神经网络：加载中…</div>
+      </div>
+      <div class="tj-core-group">
+        <div class="tj-core-title">军团纪元</div>
+        <label class="dev-toggle"><input type="checkbox" id="armySystemToggle"> 常备军团系统（戍边 / 维稳 / 演训 / 野战 / 围攻）</label>
+        <div class="small muted" id="tacticalNetStatus" style="margin-top:3px">战术神经网：加载中…</div>
+      </div>
+      <div class="tj-core-group">
+        <div class="tj-core-title">命名与渲染</div>
+        <label class="dev-toggle"><input type="checkbox" id="nnNamingToggle" checked> 神经国名引擎（GRU 字符模型 · 关闭则用旧词池）</label>
+        <div class="small muted" id="nnNamingStatus" style="margin-top:3px">命名引擎：加载中…</div>
+        <label class="dev-toggle" style="margin-top:6px"><input type="checkbox" id="perfModeToggle"> 性能模式（关闭毛玻璃与重特效 · 低端设备推荐）</label>
+        <label class="dev-toggle" style="margin-top:6px"><input type="checkbox" id="scanlineToggle2" checked> 显像管扫描线</label>
+      </div>
+      <div class="tj-core-group">
+        <div class="tj-core-title">遥测</div>
+        <div class="small muted" id="telemetryInfo">—</div>
+      </div>
+    </div>
   </div>
 
   <!-- 存档/读档 -->
@@ -257,11 +278,11 @@
     <button id="closePlayerAction" class="wide-btn">关闭</button>
   </div>
 
-  <!-- 弹幕通知 -->
+  <!-- 弹幕通知（右上 · 自动淡出） -->
   <div id="toastContainer"></div>
   <!-- 悬浮提示 -->
   <div id="tooltip" class="tooltip"></div>
-  <!-- 结局遮罩 -->
+  <!-- 结局遮罩（v6：仅非转场模式弹出） -->
   <div id="victoryOverlay" class="hidden">
     <div class="victory-box">
       <div class="victory-icon" id="victoryIcon">✦</div>

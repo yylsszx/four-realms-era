@@ -310,6 +310,13 @@ export function civsEconomyTick() {
 
     const terr = civ.territory.length;
     if (terr === 0) { killCiv(civ, '失尽疆土'); continue; }
+
+    // ── 僵尸文明衰亡（v6）：微弱文明长期挂账 → 湮灭于历史长河 ──
+    // 判定：人口≤5 且 疆域≤6 且 军力≤300，持续 200 回合 → 安乐死（不触发战争播报）
+    if (civ.population <= 5 && terr <= 6 && civ.military.power <= 300) {
+      civ._zombieSince = (civ._zombieSince ?? 0) + 1;
+      if (civ._zombieSince >= 200) { killCiv(civ, '湮灭于历史长河'); continue; }
+    } else civ._zombieSince = 0;
     const rc = civ._resCount;
 
     // ── 生产 ──

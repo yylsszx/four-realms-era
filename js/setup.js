@@ -38,7 +38,7 @@ export function initSetup(onStart) {
     peace: { width: 1200, height: 800, civs: 4, richness: 1.6, freq: 0.6, terrain: 0.4 },
     darkforest: { width: 1400, height: 900, civs: 8, richness: 0.7, freq: 1.2, terrain: 0.95 },
   };
-  document.querySelectorAll('.preset-chip').forEach(chip => {
+  document.querySelectorAll('.preset-chip, .preset-card').forEach(chip => {
     chip.addEventListener('click', () => {
       const p = PRESETS[chip.dataset.preset];
       $('setupWorldWidth').value = p.width;

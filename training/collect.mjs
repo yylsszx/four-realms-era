@@ -73,7 +73,7 @@ for (let g = 0; g < GAMES; g++) {
   };
 
   console.log(`[collect] 第 ${g + 1}/${GAMES} 局：seed=?, ${cfg.width}×${cfg.height}, ${cfg.civs} 文明, ${TURNS} 回合（教师=Q表 后端）`);
-  const res = runGame({ ...cfg, turns: TURNS, backend: 'qtable', telemetry: sink });
+  const res = runGame({ ...cfg, turns: TURNS, backend: 'qtable', armies: true, telemetry: sink });   // v4：军团开启（探针特征需真实军团数据）
 
   // 局末：宏观记录 + 折扣回报回填
   for (const [civId, recs] of civMacro) {

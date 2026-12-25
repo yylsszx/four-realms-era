@@ -6,6 +6,7 @@ import { CONFIG, state, U, rng, addEvent, chronicle, Bus } from './core.js';
 import { setOwner, cellX, cellY, T_WATER } from './world.js';
 import { createCiv, borderCells } from './civs.js';
 import { spawnEffect } from './render.js';
+import { suppressCovered } from './armies.js';
 
 const L = CONFIG.loyalty;
 
@@ -111,6 +112,11 @@ export function borderRebellion(civ) {
   const border = borderCells(civ);
   if (!border.length) return;
   const far = border.reduce((best, i) => dist2(i, civ.capital) > dist2(best, civ.capital) ? i : best, border[0]);
+  // v6 维稳权责：叛乱策源地被维稳军覆盖 → 概率减半
+  if (suppressCovered(far) && !rng.chance(0.5)) {
+    addEvent(`${civ.name} 边陲骚乱被驻军弹压于萌芽`, '#7a828c', 'war');
+    return;
+  }
   const rebel = spawnCivFrom([far], civ);
   if (rebel) {
     spawnEffect('rebel', far, { color: '#ff8844' });

@@ -1,19 +1,19 @@
 {
-  "samples": 214193,
+  "samples": 263957,
   "by_kind": {
-    "macro": 121242,
-    "war": 16499,
-    "policy": 11969,
-    "expand": 60609,
-    "doctrine": 3874
+    "macro": 146391,
+    "war": 26980,
+    "policy": 14531,
+    "expand": 73278,
+    "doctrine": 2777
   },
   "val_agreement": {
-    "macro": 0.7486,
-    "war": 0.5898,
-    "doctrine": 0.5176,
-    "policy": 0.4523,
-    "expand": 0.8572
+    "macro": 0.6843,
+    "war": 0.6388,
+    "doctrine": 0.5017,
+    "policy": 0.3948,
+    "expand": 0.8538
   },
-  "params": 360146,
+  "params": 361906,
   "adv_weight_beta": "std(R)"
 }

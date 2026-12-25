@@ -30,7 +30,7 @@ import { civsEconomyTick, purgeDeleted, coloniesTick, figuresTick } from '../js/
 import { loyaltyTick, fragmentationCheck, cultureTick } from '../js/loyalty.js';
 import { aiTick, AI, setTelemetry } from '../js/ai.js';
 import { militaryTick, occupationTick, checkAnnexations } from '../js/military.js';
-import { armiesTick, initArmies } from '../js/armies.js';
+import { armiesTick, initArmies, ensureStanding } from '../js/armies.js';
 import { diplomacyTick, updateContacts } from '../js/diplomacy.js';
 import { pressureTick, techWaveTick, cycleTick, issueTick, memeticsTick, riftsTick, snapshotTick, randomEventsTick, dominanceTick } from '../js/global.js';
 import { wondersTick } from '../js/wonders.js';
@@ -90,14 +90,14 @@ export function runGame(opts = {}) {
   startNewGame({ seed, width, height, initialCivs: civs, richness, eventFrequency: freq, terrain, raceMods: null });
   AI.backend = backend;
   initArmies();   // v5 Bus 挂接（宣战动员等）
-  if (armies) state.armySystem.enabled = true;
+  if (armies && !state.armySystem.enabled) { state.armySystem.enabled = true; ensureStanding(); }   // v6: 直接置位（setArmySystem 的动员逻辑对 headless 冗余）+ 常备军建制
 
   // 挂遥测（collect.mjs 用）
   if (telemetry) setTelemetry(telemetry);
 
   let tick = 0;
   for (; tick < turns; tick++) {
-    if (state.victory || state.unified) break;
+    if (state.victory) break;
     doTick();
     if (everyTurn && everyTurn(state, tick) === false) break;
   }

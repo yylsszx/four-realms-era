@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-model.py — 四界纪元 · 神经决策系统 v3（MicroStar 式 AlphaStar-lite，PyTorch）
+model.py — 四界纪元 · 神经决策系统 v4（MicroStar 式 AlphaStar-lite，PyTorch）
 ================================================================================
 适配文明引擎的观测/动作空间（与 js/ai_features.js v3 严格对应）：
 
@@ -31,7 +31,7 @@ import torch
 import torch.nn as nn
 
 # 与 js/ai_features.js v3 严格一致（导出时经 manifest 双向校验）
-SELF_DIM, PAIR_DIM, GLOBAL_DIM, MAX_OTHERS, N_STRATEGIES, N_DOCTRINES = 48, 20, 11, 7, 5, 5
+SELF_DIM, PAIR_DIM, GLOBAL_DIM, MAX_OTHERS, N_STRATEGIES, N_DOCTRINES = 56, 22, 12, 7, 5, 5
 D_MODEL, N_HEADS, N_LAYERS, D_FF, ENC_HID = 96, 6, 3, 224, 160
 
 
@@ -83,7 +83,7 @@ class CivPolicyNet(nn.Module):
 
     def forward(self, self_f, others_f, mask, global_f, macro_act=None):
         """
-        self_f [B,48] others_f [B,7,20] mask [B,7] global_f [B,11]
+        self_f [B,56] others_f [B,7,22] mask [B,7] global_f [B,12]
         macro_act [B] int64 —— 自回归条件（训练=教师动作；推理=已选宏观动作；None=零向量）
         """
         B = self_f.shape[0]

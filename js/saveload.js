@@ -7,7 +7,7 @@ import { buildWorld } from './world.js';
 import { aiBrainSerialize, aiBrainDeserialize } from './ai.js';
 import { serializeArmies, deserializeArmies } from './armies.js';
 
-const SAVE_VERSION = 5;
+const SAVE_VERSION = 6;
 const SLOTS = 6; // 0 = 自动，1-5 手动
 
 let $ = (id) => document.getElementById(id);
@@ -91,12 +91,15 @@ export function serialize() {
     stats: { ...state.stats },
     aiBrain: aiBrainSerialize(),
     armies: serializeArmies(),
+    // v6：结局纪元 / 参数覆盖表 / AI 运行时
+    endings: JSON.parse(JSON.stringify(state.endings || { enabled: true, transcend: true, era: 1, achieved: [] })),
+    aiRuntime: { ...(state.aiRuntime || {}) },
   };
 }
 
 // ─────────────────────────── 反序列化 ───────────────────────────
 export function deserialize(data) {
-  if (!data || (data.version !== SAVE_VERSION && data.version !== 4 && data.version !== 3)) throw new Error('存档版本不兼容');
+  if (!data || (data.version !== SAVE_VERSION && data.version !== 5 && data.version !== 4 && data.version !== 3)) throw new Error('存档版本不兼容');
   const gd = data.grid;
   const cellSize = CONFIG.cellSize;
   const grid = {
@@ -149,7 +152,10 @@ export function deserialize(data) {
   state.issueTimer = data.issueTimer;
   state.harmony = { ...data.harmony };
   state.pressureEverHigh = data.pressureEverHigh ?? false;
-  state.lastApocalypse = data.lastApocalypse ?? -9999;
+  // v6：结局纪元（旧档无此字段 → 默认新纪元状态）
+  state.endings = data.endings || { enabled: true, transcend: true, era: 1, achieved: [], lastApocalypse: state.lastApocalypse, lastTranscend: -9999 };
+  state.endings.lastApocalypse = state.endings.lastApocalypse ?? data.lastApocalypse ?? -9999;
+  state.aiRuntime = data.aiRuntime || {};
   state.unified = data.unified;
   state.unifiedCivId = data.unifiedCivId;
   state.victory = data.victory || null;

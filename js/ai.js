@@ -24,8 +24,12 @@ import { Neural } from './ai_neural.js';
 import { buildObs, updateTrendSnap } from './ai_features.js';
 
 const THINK = 4;                 // 决策错峰间隔（回合/文明）
-const ALPHA = 0.12;              // 学习率
-const GAMMA = 0.92;              // 折扣因子
+// 运行时可调（天机阁·法则注册表接管；缺省回退内置值）
+const RT = () => state.aiRuntime || (state.aiRuntime = {});
+const A_ = () => RT().alpha ?? 0.12;             // 学习率
+const G_ = () => RT().gamma ?? 0.92;             // 折扣因子
+const HOLD_ = () => RT().holdTurns ?? 48;         // 换策防抖回合
+const EPS_ = () => RT().epsilon ?? 0.12;          // ε-greedy 探索率
 
 // ─────────────────────────── 决策后端（可插拔） ───────────────────────────
 export const AI = {
@@ -263,7 +267,7 @@ function argmax(Q, s, nActions) {
 function qUpdate(Q, s, a, r, s2, nActions) {
   const i = s * nActions + a;
   const maxNext = Math.max(...Array.from(Q.subarray(s2 * nActions, s2 * nActions + nActions)));
-  Q[i] += ALPHA * (r + GAMMA * maxNext - Q[i]);
+  Q[i] += A_() * (r + G_() * maxNext - Q[i]);
 }
 function epsGreedy(Q, s, nActions, eps) {
   if (rng.next() < eps) return rng.int(0, nActions - 1);
@@ -344,7 +348,7 @@ export function aiTick() {
     // 2) Q 值优势门槛仅当 Q 声音参与决策（qtable/hybrid）时生效
     const rawAct = act;
     if (ai.strat >= 0 && act !== ai.strat) {
-      const dwell = state.gameTime - (ai.stratSince || 0) < 48;
+      const dwell = state.gameTime - (ai.stratSince || 0) < HOLD_();
       let keep = dwell;
       if (!keep && AI.active !== 'neural') {
         const Q = macroQ[civ.race] || macroQ.human;
@@ -492,7 +496,7 @@ function thinkWarPeace(civ, mods) {
       const qp = qProbs(warQ, s, 3);
       return sampleCdf(slotProbs.map((p, i) => 0.5 * p + 0.5 * qp[i]), 1);
     }
-    return epsGreedy(warQ, s, 3, 0.10);
+    return epsGreedy(warQ, s, 3, EPS_());
   };
 
   // 1) 现有战争：逐条评估（学习上一步的结果）
@@ -567,7 +571,7 @@ function thinkWarPeace(civ, mods) {
       a = argmaxArr(slotP.map((p, i) => p + qp[i]));
       val = 0.5 * slotP[1] + 0.5 * qp[1];
     } else {
-      a = epsGreedy(warQ, s, 3, 0.10);
+      a = epsGreedy(warQ, s, 3, EPS_());
       val = warQ[s * 3 + a];
     }
     // 地理折扣：远敌折价（跨大陆远征损耗高、占领难维系）
@@ -633,7 +637,7 @@ function thinkDoctrine(civ, mods) {
       const qp = qProbs(doctrineQ, s, 5);
       a = sampleCdf(slotP.map((p, i) => 0.5 * p + 0.5 * qp[i]), cur >= 0 ? cur : 0);
     } else {
-      a = epsGreedy(doctrineQ, s, 5, 0.12);
+      a = epsGreedy(doctrineQ, s, 5, EPS_());
     }
     // 种族风味偏置（Q 先验已含；此处保留轻量个性）
     if (civ.race === 'calamity' && rng.chance(0.2)) a = DOCTRINE_IDX.BLITZ;
@@ -684,7 +688,7 @@ function thinkPolicies(civ, mods) {
     const qp = qProbs(policyQ, s, 4);
     a = sampleCdf(qp.map((q, i) => 0.5 * q + 0.5 * neu.policyP[i]));
   } else {
-    a = epsGreedy(policyQ, s, 4, 0.12);
+    a = epsGreedy(policyQ, s, 4, EPS_());
   }
   if (telemetry) emitObs('policy', civ, buildObs(civ), a);
   const preset = POLICY_PRESETS[a];

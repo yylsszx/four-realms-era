@@ -181,7 +181,10 @@ function flushToasts() {
     div.style.borderLeftColor = t.color;
     div.textContent = t.text;
     container.appendChild(div);
-    setTimeout(() => div.remove(), 4200);
+    // v6：悬停暂停驻留（离开后淡出）
+    let timer = setTimeout(() => div.remove(), 4200);
+    div.addEventListener('mouseenter', () => { clearTimeout(timer); div.classList.add('hold'); });
+    div.addEventListener('mouseleave', () => { timer = setTimeout(() => div.remove(), 1200); });
   }
   state.toastQueue.length = 0;
   while (container.children.length > 4) container.firstChild.remove();
@@ -458,6 +461,7 @@ function renderMilitary(civ) {
   const M = civ.military;
   const fatigueCls = M.fatigue > CONFIG.warFatigue.thresholdCritical ? 'bad' : M.fatigue > CONFIG.warFatigue.thresholdHigh ? '' : 'good';
   return `
+    ${renderArmiesBlock(civ)}
     ${kv('军力', Math.round(M.power))}
     ${kv('士气', Math.round(M.morale * 100) + '%')}${bar(M.morale)}
     ${kv('战争疲劳', Math.round(M.fatigue) + ' / 100', fatigueCls)}${bar(M.fatigue / 100, 'red')}
@@ -489,8 +493,7 @@ function renderMilitary(civ) {
     ${kv('胜/负', civ.stats.battlesWon + ' / ' + civ.stats.battlesLost)}
     ${kv('拓土/失土', civ.stats.cellsTaken + ' / ' + civ.stats.cellsLost)}
     ${kv('宣战次数', civ.stats.wars)}
-    <div class="small muted" style="margin-top:6px">学说由决策 AI 依战局选换：军力与战果领先时倾向闪击/围攻；劣势转守御或游击。和约条款依战争目标与战果自动拟定。</div>
-    ${renderArmiesBlock(civ)}`;
+    <div class="small muted" style="margin-top:6px">学说由决策 AI 依战局选换：军力与战果领先时倾向闪击/围攻；劣势转守御或游击。和约条款依战争目标与战果自动拟定。军团任务由战术神经网自主决策，玩家军令优先。</div>`;
 }
 
 // 工坊文明特性摘要（概览页出身行）
@@ -504,20 +507,21 @@ function workshopTraitText(traits) {
   return parts.length ? ` <span class="muted small">${parts.join(' · ')}</span>` : '';
 }
 
-// ── 集团军（v5 可视军队系统）──
-const MISSION_LABEL = { advance: '推进', defend: '驻防', retreat: '溃退', garrison: '待命' };
+// ── 集团军（v6 常备军团 · 任务谱）──
+const MISSION_LABEL = { advance: '推进', siege: '围攻', intercept: '截击', defend: '戍边', suppress: '维稳', drill: '演训', rest: '休整', retreat: '溃退', garrison: '待命' };
+const MISSION_ICON = { advance: '⚔', siege: '⚑', intercept: '✖', defend: '⛨', suppress: '✚', drill: '♻', rest: '💤', retreat: '▸', garrison: '·' };
 function renderArmiesBlock(civ) {
   if (!state.armySystem?.enabled) {
-    return `<div class="small muted" style="margin-top:10px">◇ 集团军系统未开启 —— 可在天机阁（开发者模式）「实验特性」中启用「可视军队系统」，战火将以战旗与行军呈现。</div>`;
+    return `<div class="small muted" style="margin-top:10px">◇ 常备军团系统未开启 —— 可在天机阁（G 键）→ 中枢 中启用。开启后军团常备戍边、战时动员。</div>`;
   }
-  const mine = state.armies.filter(a => a.civ === civ.id);
-  if (!mine.length) return `<div class="empty-hint" style="margin-top:8px">尚无集团军（宣战后自动誓师）</div>`;
-  return `<div class="small muted" style="margin-top:10px">— 集团军（${mine.length}/${ARMY_CFG.maxPerCiv}） —</div>` +
+  const mine = state.armies.filter(a => a.civ === civ.id && !a._dead);
+  if (!mine.length) return `<div class="empty-hint" style="margin-top:8px">尚无军团（和平期将按军力建制常备）</div>`;
+  return `<div class="small muted" style="margin-top:12px">— 常备军团（${mine.length}/${state.armySystem.maxPerCiv ?? 4}） —</div>` +
     mine.map(a => {
       const sel = state.selectedArmyId === a.id;
       return `<div class="faction-item ${sel ? 'war' : ''}" style="${sel ? 'outline:1px dashed rgba(255,255,255,0.5)' : ''}">
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <span>⚑ ${U.esc(a.name)} <span class="muted small">· ${MISSION_LABEL[a.mission] || '待命'}</span></span>
+          <span>${MISSION_ICON[a.mission] || '·'} ${U.esc(a.name)} <span class="muted small">· ${MISSION_LABEL[a.mission] || '待命'}${a.manualUntil > state.gameTime ? ' · 奉敕' : ''}</span></span>
           <span class="small">${Math.round(a.size)} 兵 · 士气 ${Math.round(a.morale * 100)}%${a.exp > 3 ? ` · 老兵+${a.exp.toFixed(0)}` : ''}</span>
         </div>
         <div style="display:flex;gap:6px;margin-top:4px">
@@ -526,7 +530,7 @@ function renderArmiesBlock(civ) {
         </div>
       </div>`;
     }).join('') +
-    `<div class="small muted">军令：点「军令」后点击地图任意格——敌境则挥师征伐，己方则移防驻守。敕令一封，千里转进。</div>`;
+    `<div class="small muted">军令：点「军令」后点击地图任意格——敌境则挥师征伐，己方低忠地则驻防维稳。敕令一封，千里转进。</div>`;
 }
 
 // ── 伟业（v4）──
@@ -775,7 +779,7 @@ export function initChronicleFilter() {
 // ─────────────────────────── 状态条刷新 ───────────────────────────
 export function uiTick() {
   // 顶栏
-  $('topTurn').textContent = '纪元 ' + state.gameTime;
+  $('topTurn').textContent = `纪元 ${state.endings?.era || 1} · ${state.gameTime} 回合`;
   $('topCivs').textContent = '文明 ' + state.civs.length;
   $('topWave').textContent = state.wave.index >= 0 ? `浪潮 · ${CONFIG.techWaveConfig.waveNames[state.wave.index]}` : '浪潮 · 前夜';
   const cycleEl = $('topCycle');
@@ -784,6 +788,13 @@ export function uiTick() {
     cycleEl.textContent = `周期 · ${CONFIG.cycleNames[state.cycle.phase]}${wars ? ` · ⚔${wars}` : ''}`;
     cycleEl.style.color = wars ? '#e08585' : '';
   }
+
+  // v6 底部时间坞
+  const dockTurn = $('dockTurn');
+  if (dockTurn) dockTurn.textContent = `纪元 ${state.endings?.era || 1} · ${state.gameTime} 回合`;
+
+  // v6 遥测（天机阁·中枢）
+  state._telemetry = `回合 ${state.gameTime} · 文明 ${state.civs.filter(c => !c.isDeleted).length} · 军团 ${state.armies.filter(a => !a._dead).length} · 后端 ${window.__fourRealms?.AI?.active || '—'}`;
 
   // 熵条
   const p = state.globalPressure / CONFIG.globalPressure.maxPressure;

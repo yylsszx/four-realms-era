@@ -601,50 +601,82 @@ function drawArmies() {
       ctx.beginPath(); ctx.arc(cx, cy - 4, 9 + (1 - k) * 6, 0, Math.PI * 2); ctx.fill();
     }
 
-    // 旗杆
+    // 旗杆（加高适配增大旗面）
     ctx.strokeStyle = 'rgba(10,12,16,0.85)';
     ctx.lineWidth = 1.1;
     ctx.beginPath();
     ctx.moveTo(cx, cy + 5);
-    ctx.lineTo(cx, cy - 12);
+    ctx.lineTo(cx, cy - 15.5);
     ctx.stroke();
     // 旗杆顶珠（文明色亮珠）
     ctx.fillStyle = U.shade(civ.color, 0.35);
-    ctx.beginPath(); ctx.arc(cx, cy - 12.5, 1.1, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy - 16, 1.2, 0, Math.PI * 2); ctx.fill();
 
-    // 燕尾战旗（微起伏 + 轻微迎风摆动）
+    // 燕尾战旗（v6 增大 30% · 白底衬强化归属 · 常备暗色/战时亮色）
     const wave = Math.sin(now * 0.003 + a.id * 0.9) * 0.6 + bob * 0.4;
-    ctx.beginPath();
-    ctx.moveTo(cx + 0.5, cy - 11.5);
-    ctx.lineTo(cx + 8.5 + wave * 0.4, cy - 9.2 + wave);
-    ctx.lineTo(cx + 5.2, cy - 7.6 + wave);
-    ctx.lineTo(cx + 8.5 + wave * 0.4, cy - 6.0 + wave);
-    ctx.lineTo(cx + 0.5, cy - 3.6);
-    ctx.closePath();
-    ctx.fillStyle = civ.color;
+    const combatDuty = a.mission === 'advance' || a.mission === 'siege' || a.mission === 'intercept';
+    // 白色底衬（解决战旗与领土色冲突——任何地形上文明色都一目了然）
+    const flagPath = (grow) => {
+      ctx.beginPath();
+      ctx.moveTo(cx + 0.5 - grow, cy - 15 - grow);
+      ctx.lineTo(cx + 11 + wave * 0.5 + grow, cy - 12 + wave - grow);
+      ctx.lineTo(cx + 6.8 + grow, cy - 9.9 + wave);
+      ctx.lineTo(cx + 11 + wave * 0.5 + grow, cy - 7.8 + wave + grow);
+      ctx.lineTo(cx + 0.5 - grow, cy - 4.7 + grow);
+      ctx.closePath();
+    };
+    flagPath(1.3);
+    ctx.fillStyle = 'rgba(240,244,248,0.92)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(8,10,14,0.85)';
-    ctx.lineWidth = 0.9;
-    ctx.stroke();
+    flagPath(0);
+    if (combatDuty) {
+      ctx.fillStyle = civ.color;                       // 战时：文明色亮面
+      ctx.fill();
+      ctx.strokeStyle = U.shade(civ.color, 0.45);     // 亮边强化识别
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    } else {
+      ctx.globalAlpha = 0.68;                          // 常备（戍边/维稳/演训/休整）：暗色态
+      ctx.fillStyle = civ.color;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = 'rgba(8,10,14,0.85)';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+    }
 
-    // 状态角标：溃退 ↓ / 驻防 ⌂ / 会战 ⚔（旗右上）
+    // v6 任务徽章（旗面中央，一图识任）：⚔推进 ⚑围攻 ✖截击 ⛨戍边 ✚维稳 ♻演训 💤休整
+    const DUTY_GLYPH = { advance: '⚔', siege: '⚑', intercept: '✖', defend: '⛨', suppress: '✚', drill: '♻', rest: '💤' };
+    const DUTY_GC = { advance: '#ffd7d0', siege: '#ffc9a8', intercept: '#ffb3b3', defend: '#cfe0ff', suppress: '#c9ffd9', drill: '#ffe9b0', rest: '#d8d8e8' };
+    const glyph = DUTY_GLYPH[a.mission];
+    if (glyph) {
+      ctx.font = '600 6.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = DUTY_GC[a.mission] || '#fff';   // 色彩语义：战系暖红 / 守蓝 / 稳绿 / 训黄
+      ctx.strokeStyle = 'rgba(8,10,14,0.95)';
+      ctx.lineWidth = 1.6;
+      ctx.strokeText(glyph, cx + 5.2, cy - 8.6 + wave * 0.5);
+      ctx.fillText(glyph, cx + 5.2, cy - 8.6 + wave * 0.5);
+    }
+
+    // 状态角标：溃退 ↓（旗右上，红箭头）
     if (a.mission === 'retreat') {
       ctx.fillStyle = '#ff5555';
       ctx.beginPath();
-      ctx.moveTo(cx + 3, cy - 13.5); ctx.lineTo(cx + 6, cy - 10.5); ctx.lineTo(cx + 0, cy - 10.5);
+      ctx.moveTo(cx + 3, cy - 15.5); ctx.lineTo(cx + 6, cy - 12.5); ctx.lineTo(cx + 0, cy - 12.5);
       ctx.closePath(); ctx.fill();
     } else if (recentBattle) {
       ctx.fillStyle = '#ffd7a0';
       ctx.font = '600 6px sans-serif';
-      ctx.fillText('⚔', cx + 9, cy - 11);
+      ctx.fillText('⚔', cx + 10, cy - 13);
     }
 
     // 兵力徽标（药丸）→ 先收集，循环后一次性切屏幕空间批量绘制（免 transform 抖动）
     const sp = worldToScreen(cx + 4.5, cy + 2.5);
     pills.push({ x: sp.x, y: sp.y, label: String(Math.round(a.size)), color: moraleColor(a.morale) });
 
-    // 围攻指示：正在攻格 → 目标格红虚线进度弧
-    if (a.mission === 'advance' && a.target >= 0 && state.gameTime - (a._battleFlash || -9) <= 3) {
+    // 围攻指示：正在攻格 → 目标格红虚线进度弧（推进/围攻皆显示）
+    if ((a.mission === 'advance' || a.mission === 'siege') && a.target >= 0 && state.gameTime - (a._battleFlash || -9) <= 3) {
       const tcs = cs;
       const tx = (cellX(a.target) + 0.5) * tcs, ty = (cellY(a.target) + 0.5) * tcs;
       ctx.strokeStyle = 'rgba(232,82,82,0.85)';

@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════
 import { CONFIG, state, U, rng, addEvent, chronicle, Bus, Rng } from './core.js';
 import { cellX, cellY, worldStats, Bus_setDirty } from './world.js';
-import { computeCarryingCapacity, civStrength, spawnFigure } from './civs.js';
+import { computeCarryingCapacity, civStrength, spawnFigure, createCiv } from './civs.js';
 import { makePeace } from './diplomacy.js';
 import { isGlobalWonderActive } from './wonders.js';
 import { spawnEffect } from './render.js';
@@ -29,15 +29,16 @@ export function pressureTick() {
   }
 
   // 大洪水时刻：压力满溢（附冷却，避免连环末日）
+  if (!state.endings?.enabled) return;   // 无结局模式：天倾与奇点全部静默
   if (state.globalPressure >= GP.maxPressure - 1) {
-    if (state.gameTime - (state.lastApocalypse || -9999) < 500) return;
+    if (state.gameTime - (state.endings.lastApocalypse ?? -9999) < 500) return;
     if (singularityCheck()) return;
     apocalypse();
-    state.lastApocalypse = state.gameTime;
+    state.endings.lastApocalypse = state.gameTime;
   }
 
   // 和谐纪元：需世界曾历劫（压力高位回落），且保持安宁 200 回
-  if (state.globalPressure < GP.harmonyThreshold && state.pressureEverHigh) {
+  if (state.endings?.enabled && state.globalPressure < GP.harmonyThreshold && state.pressureEverHigh) {
     state.harmony.counter++;
     if (state.harmony.counter >= GP.harmonyRequiredTurns && !state.harmony.achieved) {
       state.harmony.achieved = true;
@@ -45,7 +46,11 @@ export function pressureTick() {
       addEvent('四界达成大和谐，万物并育而不相害', '#d4a843', 'gold', true);
       chronicle('大和谐纪元降临', '#d4a843', 'gold');
       for (const c of state.civs) { c.economy.stability = U.clamp(c.economy.stability + 0.2, 0, 1); c.cohesion = U.clamp(c.cohesion + 0.15, 0, 1); }
-      if (!state.victory) showVictory('harmony', null, '大和谐纪元', '四界文明放下干戈，全球压力归于安宁。世界迎来了罕见的黄金秩序。');
+      if (state.endings?.transcend) {
+        transcendEnding('harmony', '大和谐纪元', '四界文明放下干戈，全球压力归于安宁。世界迎来了罕见的黄金秩序。', { pressureRelief: 0.25 });
+      } else if (!state.victory) {
+        showVictory('harmony', null, '大和谐纪元', '四界文明放下干戈，全球压力归于安宁。世界迎来了罕见的黄金秩序。');
+      }
     }
   } else {
     state.harmony.counter = Math.max(0, state.harmony.counter - 2);
@@ -55,14 +60,56 @@ export function pressureTick() {
 function singularityCheck() {
   let techSum = 0;
   for (const c of state.civs) techSum += c.tech;
-  if (techSum >= GP.singularityTechRequired && state.wave.index >= CONFIG.techWaveConfig.waveNames.length - 1) {
-    if (!state.victory || state.victory.type !== 'singularity') {
-      showVictory('singularity', null, '技术奇点', '十大浪潮尽数奔涌，四界文明的总智慧越过了奇点之门。存在形式开始升维……');
-      return true;
-    }
-    return true;
+  if (!(techSum >= GP.singularityTechRequired && state.wave.index >= CONFIG.techWaveConfig.waveNames.length - 1)) return false;
+  // 已升维过 → 不再阻断天倾（世界继续演化，apocalypse 可正常发生）
+  if (state.endings?.achieved?.some(e => e.type === 'singularity')) return false;
+  const title = '技术奇点';
+  const desc = '十大浪潮尽数奔涌，四界文明的总智慧越过了奇点之门。存在形式开始升维……';
+  if (state.endings?.transcend) {
+    transcendEnding('singularity', title, desc, {
+      techMul: 0.65,     // 科技重置，新一轮文明循环
+      pressureRelief: 0.45,
+      waveReset: true,
+    });
+  } else {
+    showVictory('singularity', null, title, desc);
   }
-  return false;
+  return true;
+}
+
+// ── 纪元转场（v6）：结局不再是终点，而是新纪元的开启 ──
+// 玩家长程游玩的核心：世界永续演化，每次大结局都是「转场」而非「关闹」
+function transcendEnding(type, title, desc, fx = {}) {
+  const e = state.endings;
+  e.era += 1;
+  e.lastTranscend = state.gameTime;
+  e.achieved.push({ type, turn: state.gameTime, era: e.era });
+
+  // 通用转场效果
+  state.globalPressure = Math.max(0, state.globalPressure * (1 - (fx.pressureRelief ?? 0.4)));
+  state.pressureEverHigh = false;
+  state.harmony = { counter: 0, achieved: false };
+
+  if (fx.techMul != null) for (const c of state.civs) { if (c.isDeleted) continue; c.tech *= fx.techMul; }
+  if (fx.waveReset) { state.wave.index = 0; state.wave.active = false; state.wave.timer = CONFIG.techWaveConfig.waveInterval; }
+  if (fx.rebels) {
+    // 新王朝：播下分裂种子
+    const g = state.grid;
+    for (const civ of state.civs) {
+      if (civ.isDeleted) continue;
+      for (const i of civ.territory) g.loyalty[i] = Math.max(0.05, g.loyalty[i] - fx.rebels);
+      civ.economy.stability = Math.max(0.05, civ.economy.stability - fx.rebels * 0.6);
+    }
+  }
+  if (fx.reborn) {
+    // 洪荒再启：废土上文明重生
+    for (let k = 0; k < fx.reborn; k++) { try { createCiv({}); } catch (_) {} }
+  }
+
+  const eraName = { singularity: '升维纪元', unification: '新王朝', harmony: '黄金秩序纪元', extinct: '洪荒再启' }[type] || '新纪元';
+  addEvent(`【${eraName}】第 ${e.era - 1} 纪元落幕——“${title}”。四界翻开了新的一页`, '#d4a843', 'gold', true);
+  chronicle(`第 ${e.era} 纪元开启（${title}）`, '#d4a843', 'gold');
+  Bus.emit('eraTranscended', { type, era: e.era });
 }
 
 function apocalypse() {
@@ -547,17 +594,42 @@ export function dominanceTick() {
     top.economy.stability = U.clamp(top.economy.stability - 0.02, 0.02, 1); // 大帝国治理负担
   } else state.dominant.boost = 0;
 
-  // 统一判定
-  if (!state.unified && top && topTerr / Math.max(1, ws.claimable) >= CONFIG.victory.unificationShare) {
-    state.unified = true;
-    state.unifiedCivId = top.id;
-    showVictory('unification', top.id, `${top.name} 一统四界`,
-      `「${top.name}」掌控了四界之地的绝大多数疆域，一个前所未有的世界帝国诞生了。但巨大的疆域也埋藏着分裂的种子……`);
+  // 统一判定（v6：转场为新王朝，播下分裂种子；帝国失势后可再次达成）
+  const alive = state.civs.filter(c => !c.isDeleted);
+  const share = topTerr / Math.max(1, ws.claimable);
+  if (state.unified) {
+    // 王朝失势：垄断跌回 70% 线以下 → 天下再争
+    const topNow = state.civsMap.get(state.unifiedCivId);
+    const topNowTerr = topNow && !topNow.isDeleted ? topNow.territory.length : 0;
+    if (!topNow || topNow.isDeleted || topNowTerr / Math.max(1, ws.claimable) < CONFIG.victory.unificationShare * 0.7) {
+      state.unified = false;
+      addEvent('帝国崩解，天下重新列国并立', '#ff8844', 'civ', true);
+    }
+  }
+  if (!state.unified && top && share >= CONFIG.victory.unificationShare) {
+    if (state.endings?.transcend) {
+      state.unified = true;
+      state.unifiedCivId = top.id;
+      transcendEnding('unification', `${top.name} 一统四界`,
+        `「${top.name}」掌控了四界之地的绝大多数疆域，一个前所未有的世界帝国诞生了。但巨大的疆域也埋藏着分裂的种子……`,
+        { pressureRelief: 0.5, rebels: 0.3 });
+    } else {
+      state.unified = true;
+      state.unifiedCivId = top.id;
+      showVictory('unification', top.id, `${top.name} 一统四界`,
+        `「${top.name}」掌控了四界之地的绝大多数疆域，一个前所未有的世界帝国诞生了。但巨大的疆域也埋藏着分裂的种子……`);
+    }
     chronicle(`「${top.name}」一统四界`, '#d4a843', 'gold');
   }
-  // 全灭判定
-  if (state.civs.length === 0 && !state.victory) {
-    showVictory('extinct', null, '四界寂静', '最后一个文明的余烬熄灭了。四界之地重归洪荒，等待下一轮造化。');
+  // 全灭判定（v6：洪荒再启——废土重生文明，而非终局）
+  if (alive.length === 0 && !state.victory) {
+    if (state.endings?.transcend) {
+      transcendEnding('extinct', '四界寂静',
+        '最后一个文明的余烬熄灭了。四界之地重归洪荒，但新的火种已在废土上点燃……',
+        { pressureRelief: 0.7, reborn: 3 });
+    } else {
+      showVictory('extinct', null, '四界寂静', '最后一个文明的余烬熄灭了。四界之地重归洪荒，等待下一轮造化。');
+    }
   }
 }
 

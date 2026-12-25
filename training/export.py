@@ -4,9 +4,9 @@
 export.py — 模型导出：PyTorch → ONNX（规范工件） + JS 权重（游戏运行时）
 ================================================================================
 产出（models/ 目录）：
-  fourrealms_policy_v3.onnx   ONNX 标准工件（动态 batch，供未来 onnxruntime-web 等）
-  fourrealms_policy_v3.bin    JS 权重（FRN1 格式，js/nn.js 直读）
-  fourrealms_policy_v3.json  manifest：维度/结构/哈希/测试向量（JS 端加载即奇偶校验）
+  fourrealms_policy_v4.onnx   ONNX 标准工件（动态 batch，供未来 onnxruntime-web 等）
+  fourrealms_policy_v4.bin    JS 权重（FRN1 格式，js/nn.js 直读）
+  fourrealms_policy_v4.json  manifest：维度/结构/哈希/测试向量（JS 端加载即奇偶校验）
 
 三重校验：
   1. torch.onnx.export 后（若 onnx 可用）做图检查；
@@ -27,7 +27,7 @@ from model import (CivPolicyNet, SELF_DIM, PAIR_DIM, GLOBAL_DIM, MAX_OTHERS,
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = os.path.join(HERE, '..', 'models')
 CKPT = os.path.join(HERE, 'checkpoints', 'best.pt')
-VERSION = 'fourrealms_policy_v3'
+VERSION = 'fourrealms_policy_v4'
 
 
 def make_test_vectors(net, n=4):
@@ -175,7 +175,7 @@ def main():
         'trainedAt': datetime.datetime.now().strftime('%Y-%m-%d %H:%M'),
         'framework': f'PyTorch {torch.__version__}',
         'params': n_par,
-        'specVersion': 'v3',   # 与 js/ai_features.js SPEC_VERSION 严格同步
+        'specVersion': 'v4',   # 与 js/ai_features.js SPEC_VERSION 严格同步
         'dims': {'self': SELF_DIM, 'pair': PAIR_DIM, 'global': GLOBAL_DIM,
                  'maxOthers': MAX_OTHERS, 'strategies': N_STRATEGIES},
         'arch': {'dModel': D_MODEL, 'nHeads': N_HEADS, 'nLayers': N_LAYERS},
